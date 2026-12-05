@@ -6,10 +6,6 @@
 - An Entra ID app registration with agent365 scopes (or access to one)
 - macOS, Linux, or Windows
 
-## Project Structure
-
-See [docs/architecture.md](docs/architecture.md) for the full file layout and component descriptions.
-
 ## Building
 
 ```bash
@@ -19,6 +15,7 @@ make build-static # Portable pure-Go build without persistent OS token caching
 make test         # Run all tests with verbose output
 make test-short   # Run tests without verbose output
 make lint         # Format + vet
+make check        # CI gate: vet, tests (incl. convention tests), golangci-lint
 make release-check # Statically validate .goreleaser.yml (requires GoReleaser)
 make clean        # Remove build artifacts
 ```
@@ -103,112 +100,3 @@ across versions; Apple Development signing does not provide Developer ID
 distribution trust or notarization. The workflow also runs `goreleaser check`
 before importing signing material and removes the temporary keychain after the
 release step.
-
-## Adding a New Service
-
-Adding a new M365 service is straightforward. Here's the pattern:
-
-### 1. Add the server mapping to `internal/config/config.go`
-
-```go
-var Servers = map[string]string{
-    // ...existing...
-    "myservice": "mcp_MyServiceServer",
-}
-```
-
-### 2. Create the command file
-
-```bash
-mkdir -p internal/commands/myservice
-```
-
-Create `internal/commands/myservice/myservice.go`:
-
-```go
-package myservice
-
-import (
-    "fmt"
-    "github.com/sozercan/a365cli/internal/commands"
-    "github.com/sozercan/a365cli/internal/config"
-    "github.com/sozercan/a365cli/internal/output"
-)
-
-type MyServiceCmd struct {
-    List MyServiceListCmd `cmd:"" help:"List items"`
-    Get  MyServiceGetCmd  `cmd:"" help:"Get an item"`
-}
-
-func endpoint() string {
-    return config.Endpoint("myservice")
-}
-
-type MyServiceListCmd struct {
-    Max int `help:"Maximum results" default:"50"`
-}
-
-func (c *MyServiceListCmd) Run(ctx *commands.Context) error {
-    data, err := ctx.CallToolData(endpoint(), "ListItems", "list items", map[string]any{})
-    if err != nil {
-        return err
-    }
-    return ctx.Output.PrintListFromData("items", output.MyColumns, data, c.Max, "items", "value")
-}
-```
-
-### 3. Register in `main.go`
-
-```go
-import "github.com/sozercan/a365cli/internal/commands/myservice"
-
-type CLI struct {
-    // ...existing...
-    MyService myservice.MyServiceCmd `cmd:"" help:"My Service"`
-}
-```
-
-### 4. Add column definitions (optional)
-
-If the service returns list data, add columns to `internal/output/columns.go`:
-
-```go
-var MyColumns = []Column{
-    {Header: "NAME", Width: 30, Extract: func(row map[string]any) string {
-        return getString(row, "name")
-    }},
-    {Header: "ID", Width: 36, Extract: func(row map[string]any) string {
-        return getString(row, "id")
-    }},
-}
-```
-
-### 5. Add documentation
-
-Create `docs/myservice.md` with commands table and usage examples.
-
-That's it — no framework changes, no new dependencies.
-
-## Testing
-
-```bash
-make test       # Run all tests
-go test ./internal/mcp/... -v    # MCP client tests only
-go test ./internal/output/... -v # Output formatting tests only
-```
-
-The test suite uses `httptest.NewServer` for MCP client tests, `commands.Context.CallToolData` tests for command execution, and `bytes.Buffer` injection for output formatter tests. Use `testutil.SetupTestServerWithSchemas` for dry-run tests that verify schema validation. No real network calls in tests.
-
-## Discovering MCP Tools
-
-See [docs/api-explorer.md](docs/api-explorer.md) for the full guide. Quick reference:
-
-```bash
-a365 api servers --probe    # List servers with tool counts
-a365 api tools teams        # List tools + required params
-a365 api call me GetMyDetails '{}'  # Raw call
-```
-
-## Architecture Decisions
-
-See [docs/architecture.md](docs/architecture.md) for the full architecture guide including request lifecycle, MCP protocol, auth flow, output pipeline, and design rationale.
