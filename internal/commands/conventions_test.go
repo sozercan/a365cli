@@ -26,7 +26,27 @@ var writeVerbs = map[string]bool{
 	"share": true, "tentatively": true, "update": true, "upload": true,
 }
 
+// readVerbs lists verbs of side-effect-free tools ("copilot" is copilot_chat, a
+// natural-language query). Every CallToolData call must
+// classify as read or write so new verbs cannot slip past the guard checks.
+var readVerbs = map[string]bool{
+	"ask": true, "check": true, "copilot": true, "download": true, "evaluate": true, "find": true,
+	"get": true, "list": true, "query": true, "read": true, "retrieve": true,
+	"search": true, "validate": true, "who": true,
+}
+
 var destructiveVerbs = map[string]bool{"delete": true, "remove": true}
+
+// callVerb classifies a CallToolData call by the leading word of its tool name,
+// falling back to its action string. It returns "" when neither is a known verb.
+func callVerb(call *ast.CallExpr) string {
+	for _, arg := range call.Args[1:3] {
+		if verb := leadingWord(stringLit(arg)); writeVerbs[verb] || readVerbs[verb] {
+			return verb
+		}
+	}
+	return ""
+}
 
 // leadingWord returns the lowercased first word of a camelCase, snake_case, or
 // space-separated identifier ("deleteListItem" -> "delete", "set license" -> "set").
@@ -100,8 +120,12 @@ func stringLit(expr ast.Expr) string {
 func TestWriteOperationsAreGuarded(t *testing.T) {
 	fset, sources := parseCommandSources(t)
 	var problems []string
+	writes := 0
 
 	for _, src := range sources {
+		if strings.HasPrefix(src.path, "api/") {
+			continue // raw dev/debug calls with user-supplied tool names
+		}
 		for _, decl := range src.file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil || fn.Name.Name == "CallToolData" {
@@ -122,14 +146,16 @@ func TestWriteOperationsAreGuarded(t *testing.T) {
 				return true
 			})
 			for _, call := range calls {
-				verb := leadingWord(stringLit(call.Args[1]))
-				if !writeVerbs[verb] {
-					verb = leadingWord(stringLit(call.Args[2]))
+				where := fset.Position(call.Pos()).String()
+				verb := callVerb(call)
+				if verb == "" {
+					problems = append(problems, where+": cannot classify call as read or write; use a literal tool name or action starting with a verb in readVerbs/writeVerbs")
+					continue
 				}
 				if !writeVerbs[verb] {
 					continue
 				}
-				where := fset.Position(call.Pos()).String()
+				writes++
 				guard := token.NoPos
 				for _, p := range dryRunPos {
 					if p < call.Pos() {
@@ -154,6 +180,9 @@ func TestWriteOperationsAreGuarded(t *testing.T) {
 				}
 			}
 		}
+	}
+	if writes < 50 {
+		t.Fatalf("checked only %d write calls; the AST scan is likely broken", writes)
 	}
 	if len(problems) > 0 {
 		t.Fatalf("command convention violations:\n%s", strings.Join(problems, "\n"))
