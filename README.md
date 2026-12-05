@@ -258,13 +258,9 @@ a365 completion zsh > "${fpath[1]}/_a365"
 a365 completion fish > ~/.config/fish/completions/a365.fish
 ```
 
-## Architecture
-
-See [docs/architecture.md](docs/architecture.md) for the full architecture guide covering the request lifecycle, MCP protocol details, authentication flow, output pipeline, and design decisions.
-
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture, adding new services, and development workflow.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for building, signing, and releases. `make check` runs the CI gate, including the tests that enforce command conventions.
 
 ## License
 
