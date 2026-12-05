@@ -490,13 +490,13 @@ func TestUserColumns_Extract_FallbackMail(t *testing.T) {
 	row := map[string]any{
 		"displayName":       "Jane Doe",
 		"userPrincipalName": "",
-		"mail":              "jane@company.com",
+		"mail":              "jane@contoso.com",
 		"id":                "user-abc-123",
 	}
 
 	upn := UserColumns[1].Extract(row)
-	if upn != "jane@company.com" {
-		t.Errorf("expected 'jane@company.com' as mail fallback, got %q", upn)
+	if upn != "jane@contoso.com" {
+		t.Errorf("expected 'jane@contoso.com' as mail fallback, got %q", upn)
 	}
 }
 
