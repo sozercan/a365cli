@@ -20,10 +20,10 @@ import (
 
 var writeVerbs = map[string]bool{
 	"accept": true, "add": true, "bulk": true, "cancel": true, "configure": true,
-	"copy": true, "create": true, "decline": true, "delete": true, "edit": true,
+	"copy": true, "create": true, "decline": true, "delete": true, "edit": true, "end": true,
 	"flag": true, "forward": true, "ingest": true, "move": true, "post": true,
 	"remove": true, "rename": true, "reply": true, "send": true, "set": true,
-	"share": true, "tentatively": true, "update": true, "upload": true,
+	"share": true, "start": true, "tentatively": true, "update": true, "upload": true,
 }
 
 // readVerbs lists verbs of side-effect-free tools ("copilot" is copilot_chat, a

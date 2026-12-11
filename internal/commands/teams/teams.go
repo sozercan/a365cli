@@ -10,12 +10,16 @@ import (
 
 // TeamsCmd groups all Teams subcommands.
 type TeamsCmd struct {
-	List     TeamsListCmd `cmd:"" help:"List joined teams"`
-	Get      TeamsGetCmd  `cmd:"" help:"Get a team by ID"`
-	Channels ChannelsCmd  `cmd:"" help:"Team channels"`
-	Chats    ChatsCmd     `cmd:"" help:"Team chats"`
-	Search   SearchCmd    `cmd:"" help:"Search Teams messages (KQL)"`
-	SearchNL SearchNLCmd  `cmd:"" name:"search-nl" help:"Search Teams messages (natural language)"`
+	List     TeamsListCmd           `cmd:"" help:"List joined teams"`
+	Get      TeamsGetCmd            `cmd:"" help:"Get a team by ID"`
+	Channels ChannelsCmd            `cmd:"" help:"Team channels"`
+	Chats    ChatsCmd               `cmd:"" help:"Team chats"`
+	Search   SearchCmd              `cmd:"" help:"Search Teams messages (KQL)"`
+	SearchNL SearchNLCmd            `cmd:"" name:"search-nl" help:"Search Teams messages (natural language)"`
+	Members  TeamsMembersCmd        `cmd:"" help:"List members of a team"`
+	Presence TeamsPresenceCmd       `cmd:"" help:"Get a user's Teams presence"`
+	DM       TeamsDMCmd             `cmd:"" name:"dm" help:"Send a message or file directly to a user"`
+	Formats  TeamsMessageFormatsCmd `cmd:"" name:"message-formats" help:"Show supported rich message formatting"`
 }
 
 // teamsEndpoint returns the agent365 endpoint for the Teams MCP server.

@@ -10,19 +10,22 @@ import (
 
 // CalendarCmd groups all Calendar subcommands.
 type CalendarCmd struct {
-	List      CalListCmd      `cmd:"" help:"List upcoming events"`
-	View      CalViewCmd      `cmd:"" help:"List events in a date range"`
-	Create    CalCreateCmd    `cmd:"" help:"Create a calendar event"`
-	Update    CalUpdateCmd    `cmd:"" help:"Update a calendar event"`
-	Delete    CalDeleteCmd    `cmd:"" help:"Delete a calendar event"`
-	Accept    CalAcceptCmd    `cmd:"" help:"Accept a meeting invite"`
-	Tentative CalTentativeCmd `cmd:"" help:"Tentatively accept a meeting invite"`
-	Decline   CalDeclineCmd   `cmd:"" help:"Decline a meeting invite"`
-	Cancel    CalCancelCmd    `cmd:"" help:"Cancel a meeting you organized"`
-	Forward   CalForwardCmd   `cmd:"" help:"Forward a meeting invite"`
-	FreeBusy  CalFreeBusyCmd  `cmd:"" name:"free-busy" help:"Find available meeting times"`
-	TimeZone  CalTimeZoneCmd  `cmd:"" name:"timezone" help:"Get user date/time zone settings"`
-	Rooms     CalRoomsCmd     `cmd:"" help:"List available rooms"`
+	List       CalListCmd       `cmd:"" help:"List upcoming events"`
+	View       CalViewCmd       `cmd:"" help:"List events in a date range"`
+	Create     CalCreateCmd     `cmd:"" help:"Create a calendar event"`
+	Update     CalUpdateCmd     `cmd:"" help:"Update a calendar event"`
+	Delete     CalDeleteCmd     `cmd:"" help:"Delete a calendar event"`
+	Accept     CalAcceptCmd     `cmd:"" help:"Accept a meeting invite"`
+	Tentative  CalTentativeCmd  `cmd:"" help:"Tentatively accept a meeting invite"`
+	Decline    CalDeclineCmd    `cmd:"" help:"Decline a meeting invite"`
+	Cancel     CalCancelCmd     `cmd:"" help:"Cancel a meeting you organized"`
+	Forward    CalForwardCmd    `cmd:"" help:"Forward a meeting invite"`
+	FreeBusy   CalFreeBusyCmd   `cmd:"" name:"free-busy" help:"Find available meeting times"`
+	TimeZone   CalTimeZoneCmd   `cmd:"" name:"timezone" help:"Get user date/time zone settings"`
+	Rooms      CalRoomsCmd      `cmd:"" help:"List available rooms"`
+	Transcript CalTranscriptCmd `cmd:"" help:"Get a Teams meeting transcript"`
+	Recap      CalRecapCmd      `cmd:"" help:"Get the Copilot recap of a Teams meeting"`
+	Attendance CalAttendanceCmd `cmd:"" help:"Get a Teams meeting attendance report"`
 }
 
 func calEndpoint() string {

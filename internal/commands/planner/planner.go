@@ -10,9 +10,22 @@ import (
 
 // PlannerCmd groups all Planner subcommands.
 type PlannerCmd struct {
-	Plans PlansCmd `cmd:"" help:"Planner plans"`
-	Tasks TasksCmd `cmd:"" help:"Planner tasks"`
-	Goals GoalsCmd `cmd:"" help:"Planner goals"`
+	Plans  PlansCmd         `cmd:"" help:"Planner plans"`
+	Tasks  TasksCmd         `cmd:"" help:"Planner tasks"`
+	Goals  GoalsCmd         `cmd:"" help:"Planner goals"`
+	Groups PlannerGroupsCmd `cmd:"" help:"List your Microsoft 365 groups (plan owners)"`
+}
+
+// PlannerGroupsCmd lists the Microsoft 365 groups the user belongs to, which
+// can own plans.
+type PlannerGroupsCmd struct{}
+
+func (c *PlannerGroupsCmd) Run(ctx *commands.Context) error {
+	data, err := ctx.CallToolData(plannerEndpoint(), "GetUserGroups", "list groups", map[string]any{})
+	if err != nil {
+		return err
+	}
+	return ctx.Output.PrintItem(data)
 }
 
 func plannerEndpoint() string {

@@ -4,7 +4,7 @@ A standalone, agent-friendly CLI for Microsoft 365 via [agent365](https://agent3
 
 ## Features
 
-- **18 M365 services** — Teams, Mail, Calendar, Planner, SharePoint, OneDrive, Word, Excel, Copilot, Admin, Triggers, WebSearch, and more
+- **19 M365 services** — Teams, Mail, Calendar, Planner, SharePoint, OneDrive, Word, Excel, Copilot, Admin, Triggers, WebSearch, and more
 - **170+ MCP tools** — full API coverage with dynamic server discovery
 - **Agent-friendly** — structured `--output=json` for LLM tool use, `--no-input` for non-interactive execution, `--dry-run` for safe exploration
 - **Three output modes** — human tables (default), JSON for scripting, TSV for piping
@@ -160,13 +160,13 @@ CLI flags and env vars always take precedence over config file values.
 
 | Service | Alias | Cmds | Documentation |
 |---------|-------|------|---------------|
-| [Teams](docs/teams.md) | — | 28 | Channels, chats, messages, members, search |
+| [Teams](docs/teams.md) | — | 34 | Channels, chats, messages, members, search |
 | [Mail](docs/mail.md) | `email` | 21 | Search, send, reply, forward, drafts, attachments, threading |
-| [Calendar](docs/calendar.md) | `cal` | 13 | Events, RSVP, scheduling, rooms |
-| [Planner](docs/planner.md) | — | 12 | Plans, tasks, goals |
+| [Calendar](docs/calendar.md) | `cal` | 16 | Events, RSVP, scheduling, rooms |
+| [Planner](docs/planner.md) | — | 13 | Plans, tasks, goals |
 | [SharePoint](docs/sharepoint.md) | `sp` | 17 | Files, folders, sites, sharing, labels |
-| [SharePoint Lists](docs/sp-lists.md) | — | 13 | Lists, items, columns |
-| [OneDrive](docs/onedrive-remote.md) | `odr` | 12 | Personal OneDrive file management |
+| [SharePoint Lists](docs/sp-lists.md) | — | 16 | Lists, items, columns |
+| [OneDrive](docs/onedrive-remote.md) | `odr` | 17 | Personal OneDrive file management |
 | [Me](docs/me.md) | — | 5 | User profiles, org chart |
 | [Copilot](docs/copilot.md) | — | 2 | Natural language M365 search with agent-aware chat |
 | [Word](docs/word.md) | — | 4 | Documents, comments |
@@ -178,6 +178,7 @@ CLI flags and env vars always take precedence over config file values.
 | [DASearch](docs/dasearch.md) | — | 1 | Low-level Copilot agent discovery (raw DASearch output) |
 | [Knowledge](docs/knowledge.md) | — | 5 | Federated knowledge |
 | [NLWeb](docs/nlweb.md) | — | 3 | Natural language search |
+| [W365](docs/w365.md) | — | 3 | Windows 365 for Agents Cloud PC sessions |
 
 Plus: `config` for settings, hidden `api` for MCP exploration.
 

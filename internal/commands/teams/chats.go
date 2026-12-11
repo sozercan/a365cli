@@ -15,7 +15,7 @@ type ChatsCmd struct {
 	Delete        ChatsDeleteCmd        `cmd:"" help:"Delete a chat"`
 	Update        ChatsUpdateCmd        `cmd:"" help:"Update a group chat topic"`
 	Messages      ChatsMessagesCmd      `cmd:"" help:"List messages in a chat"`
-	Send          ChatsSendCmd          `cmd:"" help:"Send a message to a chat"`
+	Send          ChatsSendCmd          `cmd:"" help:"Send a message or file to a chat"`
 	SendSelf      ChatsSendSelfCmd      `cmd:"" name:"send-self" help:"Send a message/note to yourself"`
 	GetMessage    ChatsGetMessageCmd    `cmd:"" name:"get-message" help:"Get a specific message from a chat"`
 	UpdateMessage ChatsUpdateMessageCmd `cmd:"" name:"update-message" help:"Update a chat message"`
@@ -84,28 +84,38 @@ func (c *ChatsMessagesCmd) Run(ctx *commands.Context) error {
 
 // ChatsSendCmd sends a message to a chat.
 type ChatsSendCmd struct {
-	ChatID  string `arg:"" help:"Chat ID"`
-	Message string `arg:"" help:"Message text"`
+	ChatID     string `arg:"" help:"Chat ID"`
+	Message    string `arg:"" optional:"" help:"Message text (optional with --file or --url)"`
+	Attachment `embed:""`
 }
 
 func (c *ChatsSendCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
-		"chatId":  c.ChatID,
-		"content": c.Message,
+	toolName := "SendMessageToChat"
+	args := map[string]any{"chatId": c.ChatID}
+	display := map[string]any{"contentLength": len(c.Message)}
+	if c.present() {
+		toolName = "SendFileToChat"
+		var err error
+		if display, err = addFileArgs(args, c.Attachment, c.Message); err != nil {
+			return err
+		}
+	} else {
+		if c.Message == "" {
+			return fmt.Errorf("pass a message, or --file/--url to send a file")
+		}
+		if err := c.validate(); err != nil {
+			return err
+		}
+		args["content"] = c.Message
 	}
 	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "SendMessageToChat",
-			fmt.Sprintf("send message to chat %s", c.ChatID),
-			map[string]any{
-				"action":        "chats.send",
-				"chatId":        c.ChatID,
-				"contentLength": len(c.Message),
-			},
-			args,
-		)
+		display["action"] = "chats.send"
+		display["chatId"] = c.ChatID
+		return ctx.ValidateDryRun(teamsEndpoint(), toolName,
+			fmt.Sprintf("send message to chat %s", c.ChatID), display, args)
 	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "SendMessageToChat", "send message", args)
+	data, err := ctx.CallToolData(teamsEndpoint(), toolName, "send message", args)
 	if err != nil {
 		return err
 	}

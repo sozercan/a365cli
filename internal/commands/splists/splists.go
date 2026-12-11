@@ -24,6 +24,9 @@ type SPListsCmd struct {
 	EditCol    SPLEditColCmd    `cmd:"" name:"edit-column" help:"Edit a list column"`
 	DeleteItem SPLDeleteItemCmd `cmd:"" name:"delete-item" help:"Delete a list item"`
 	DeleteCol  SPLDeleteColCmd  `cmd:"" name:"delete-column" help:"Delete a list column"`
+	GetItem    SPLGetItemCmd    `cmd:"" name:"get-item" help:"Get a single list item"`
+	DeleteList SPLDeleteListCmd `cmd:"" name:"delete-list" help:"Delete a list"`
+	ShareList  SPLShareListCmd  `cmd:"" name:"share-list" help:"Share a list with people"`
 }
 
 func spListsEndpoint() string {
