@@ -18,7 +18,7 @@ type OneDriveRemoteCmd struct {
 	Ls     ODRLsCmd     `cmd:"" help:"List files and folders"`
 	Search ODRSearchCmd `cmd:"" help:"Search for files"`
 	Get    ODRGetCmd    `cmd:"" help:"Get file/folder metadata"`
-	Cat    ODRCatCmd    `cmd:"" help:"Read a text file"`
+	Cat    ODRCatCmd    `cmd:"" help:"Read a small text or binary file"`
 	Mkdir  ODRMkdirCmd  `cmd:"" help:"Create a folder"`
 	Write  ODRWriteCmd  `cmd:"" help:"Create a text file"`
 	Rename ODRRenameCmd `cmd:"" help:"Rename a file or folder"`
@@ -26,6 +26,11 @@ type OneDriveRemoteCmd struct {
 	Rm     ODRRmCmd     `cmd:"" help:"Delete a file or folder"`
 	Share  ODRShareCmd  `cmd:"" help:"Share a file or folder"`
 	Label  ODRLabelCmd  `cmd:"" help:"Set sensitivity label"`
+	Labels ODRLabelsCmd `cmd:"" help:"List available sensitivity labels"`
+	Upload ODRUploadCmd `cmd:"" help:"Upload a small local file"`
+	Cp     ODRCpCmd     `cmd:"" help:"Copy a file or folder (async)"`
+	Move   ODRMoveCmd   `cmd:"" help:"Move a file or folder, optionally renaming it (async)"`
+	Status ODRStatusCmd `cmd:"" help:"Check async operation status"`
 }
 
 // --- getOnedrive ---
@@ -102,13 +107,18 @@ func (c *ODRGetCmd) Run(ctx *commands.Context) error {
 
 // --- readSmallTextFileFromMyOnedrive ---
 
-// ODRCatCmd reads a small text file from OneDrive.
+// ODRCatCmd reads a small text or binary file from OneDrive.
 type ODRCatCmd struct {
 	FileID string `arg:"" help:"File ID"`
+	Binary bool   `help:"Read as binary (base64 output)" optional:""`
 }
 
 func (c *ODRCatCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(odrEndpoint(), "readSmallTextFileFromMyOnedrive", "read file", map[string]any{
+	toolName := "readSmallTextFileFromMyOnedrive"
+	if c.Binary {
+		toolName = "readSmallBinaryFileFromMyOnedrive"
+	}
+	data, err := ctx.CallToolData(odrEndpoint(), toolName, "read file", map[string]any{
 		"fileId": c.FileID,
 	})
 	if err != nil {

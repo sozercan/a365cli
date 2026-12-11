@@ -27,6 +27,7 @@ import (
 	"github.com/sozercan/a365cli/internal/commands/splists"
 	"github.com/sozercan/a365cli/internal/commands/teams"
 	"github.com/sozercan/a365cli/internal/commands/triggers"
+	"github.com/sozercan/a365cli/internal/commands/w365"
 	"github.com/sozercan/a365cli/internal/commands/websearch"
 	"github.com/sozercan/a365cli/internal/commands/word"
 	"github.com/sozercan/a365cli/internal/config"
@@ -55,6 +56,7 @@ type CLI struct {
 	WebSearch      websearch.WebSearchCmd           `cmd:"" help:"Web search" name:"websearch"`
 	DASearch       dasearch.DASearchCmd             `cmd:"" help:"Declarative Agent search" name:"dasearch"`
 	Triggers       triggers.TriggersCmd             `cmd:"" help:"Event triggers and automation"`
+	W365           w365.W365Cmd                     `cmd:"" help:"Windows 365 for Agents sessions" name:"w365"`
 
 	// Auth & utility
 	Auth       commands.AuthCmd       `cmd:"" help:"Authentication"`

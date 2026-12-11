@@ -15,11 +15,13 @@ type ChannelsCmd struct {
 	CreatePrivate ChannelsCreatePrivateCmd `cmd:"" name:"create-private" help:"Create a private channel"`
 	Update        ChannelsUpdateCmd        `cmd:"" help:"Update a channel"`
 	Messages      ChannelsMessagesCmd      `cmd:"" help:"List messages in a channel"`
-	Post          ChannelsPostCmd          `cmd:"" help:"Post a message to a channel"`
+	Post          ChannelsPostCmd          `cmd:"" help:"Post a message or file to a channel"`
 	Reply         ChannelsReplyCmd         `cmd:"" help:"Reply to a channel message"`
 	Members       ChannelsListMembersCmd   `cmd:"" help:"List members of a channel"`
 	AddMember     ChannelsAddMemberCmd     `cmd:"" name:"add-member" help:"Add a member to a channel"`
 	UpdateMember  ChannelsUpdateMemberCmd  `cmd:"" name:"update-member" help:"Update a channel member's role"`
+	Replies       ChannelsRepliesCmd       `cmd:"" help:"List replies to a channel message"`
+	Files         ChannelsFilesCmd         `cmd:"" help:"List files shared in a channel"`
 }
 
 // ChannelsListCmd lists channels in a team.
@@ -80,31 +82,43 @@ func (c *ChannelsMessagesCmd) Run(ctx *commands.Context) error {
 
 // ChannelsPostCmd posts a message to a channel.
 type ChannelsPostCmd struct {
-	TeamID    string `arg:"" help:"Team ID"`
-	ChannelID string `arg:"" help:"Channel ID"`
-	Message   string `arg:"" help:"Message text"`
+	TeamID     string `arg:"" help:"Team ID"`
+	ChannelID  string `arg:"" help:"Channel ID"`
+	Message    string `arg:"" optional:"" help:"Message text (optional with --file or --url)"`
+	Attachment `embed:""`
 }
 
 func (c *ChannelsPostCmd) Run(ctx *commands.Context) error {
+	toolName := "SendMessageToChannel"
 	args := map[string]any{
 		"teamId":    c.TeamID,
 		"channelId": c.ChannelID,
-		"content":   c.Message,
+	}
+	display := map[string]any{"contentLength": len(c.Message)}
+	if c.present() {
+		toolName = "SendFileToChannel"
+		var err error
+		if display, err = addFileArgs(args, c.Attachment, c.Message); err != nil {
+			return err
+		}
+	} else {
+		if c.Message == "" {
+			return fmt.Errorf("pass a message, or --file/--url to send a file")
+		}
+		if err := c.validate(); err != nil {
+			return err
+		}
+		args["content"] = c.Message
 	}
 	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "SendMessageToChannel",
-			fmt.Sprintf("post message to channel %s in team %s", c.ChannelID, c.TeamID),
-			map[string]any{
-				"action":        "channels.post",
-				"teamId":        c.TeamID,
-				"channelId":     c.ChannelID,
-				"contentLength": len(c.Message),
-			},
-			args,
-		)
+		display["action"] = "channels.post"
+		display["teamId"] = c.TeamID
+		display["channelId"] = c.ChannelID
+		return ctx.ValidateDryRun(teamsEndpoint(), toolName,
+			fmt.Sprintf("post message to channel %s in team %s", c.ChannelID, c.TeamID), display, args)
 	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "SendMessageToChannel", "post channel message", args)
+	data, err := ctx.CallToolData(teamsEndpoint(), toolName, "post channel message", args)
 	if err != nil {
 		return err
 	}

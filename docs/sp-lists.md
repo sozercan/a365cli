@@ -19,6 +19,9 @@ Manage SharePoint list sites, lists, items, and columns.
 | `sp-lists edit-column` | Edit a list column | `<site-id>` `<list-id>` `<column-id>` `--name` |
 | `sp-lists delete-item` | Delete a list item | `<site-id>` `<list-id>` `<item-id>` `--if-match` |
 | `sp-lists delete-column` | Delete a list column | `<site-id>` `<list-id>` `<column-id>` |
+| `sp-lists get-item` | Get a single list item | `<site-id>` `<list-id>` `<item-id>` |
+| `sp-lists delete-list` | Delete a list | `<site-id>` `<list-id>` `--etag` |
+| `sp-lists share-list` | Share a list with people | `<list-id>` `--to` `--role` `--site-url` `--no-notify` |
 
 ## Examples
 
@@ -60,4 +63,9 @@ a365 sp-lists delete-item SITE_ID LIST_ID ITEM_ID
 
 # Delete a column (prompts for confirmation)
 a365 sp-lists delete-column SITE_ID LIST_ID COL_ID
+
+# Read one item, share a list, delete a list (prompts for confirmation)
+a365 sp-lists get-item SITE_ID LIST_ID ITEM_ID
+a365 sp-lists share-list LIST_ID --to alice@contoso.com --role contribute --site-url https://contoso.sharepoint.com/sites/eng
+a365 sp-lists delete-list SITE_ID LIST_ID
 ```

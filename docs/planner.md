@@ -30,6 +30,7 @@ Manage Microsoft Planner plans, tasks, and goals.
 | `planner goals get` | Get a goal by ID | `<goal-id>` |
 | `planner goals create` | Create a goal | `<plan-id>` `<title>` |
 | `planner goals update` | Update a goal | `<goal-id>` `--title` |
+| `planner groups` | List your Microsoft 365 groups (plan owners) | _(none)_ |
 
 ## Examples
 
@@ -59,4 +60,7 @@ a365 planner goals list PLAN_ID
 a365 planner goals create PLAN_ID "Ship MVP by end of sprint"
 a365 planner goals update GOAL_ID --title "Ship MVP by July 31"
 a365 planner goals get GOAL_ID
+
+# Find a group to own a new plan
+a365 planner groups
 ```

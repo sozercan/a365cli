@@ -19,6 +19,9 @@ Manage Outlook calendar events, meeting responses, and room availability. Also a
 | `calendar free-busy` | Find available meeting times | _(none)_ |
 | `calendar timezone` | Get user date/time zone settings | _(none)_ |
 | `calendar rooms` | List available rooms | _(none)_ |
+| `calendar transcript` | Get a Teams meeting transcript | `<join-url>` `--organizer` `--id` |
+| `calendar recap` | Get the Copilot recap of a Teams meeting | `<join-url>` `--organizer` `--id` |
+| `calendar attendance` | Get a Teams meeting attendance report | `<join-url>` `--organizer` `--id` `--max` |
 
 ## Examples
 
@@ -61,4 +64,10 @@ a365 cal rooms
 
 # Delete an event (prompts for confirmation)
 a365 cal delete EVENT_ID
+
+# Meeting transcript, Copilot recap, and attendance (join URL is
+# onlineMeeting.joinUrl from list/view; add --organizer if you did not organize it)
+a365 cal transcript "https://teams.microsoft.com/l/meetup-join/..."
+a365 cal recap "https://teams.microsoft.com/l/meetup-join/..."
+a365 cal attendance "https://teams.microsoft.com/l/meetup-join/..." --organizer ORGANIZER_GUID
 ```
