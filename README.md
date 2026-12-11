@@ -114,6 +114,8 @@ a365 uses Entra ID interactive browser authentication with PKCE. On a supported 
 
 On headless machines (SSH sessions, containers, remote VMs), use `a365 auth login --no-browser`. It prints the sign-in URL instead of launching a browser. Open it in a browser on your own machine, which still satisfies Conditional Access. The redirect back goes to `http://localhost:8400` (change it with `--port`), so forward that port to the remote host first, for example `ssh -L 8400:localhost:8400 <host>`. VS Code Remote and similar tools may forward it automatically. On Linux, login switches to this mode automatically when no browser launcher (`xdg-open`, `x-www-browser`, `www-browser`) is found. `--device-code` is also available, but many organizations block it with Conditional Access (error 53003). Headless login needs a build with the persistent token cache, such as a CGO-enabled `make install` on Linux, so later commands can reuse the tokens. The portable Linux and Windows release binaries don't have that cache, so they refuse headless login with an explanation.
 
+On Linux the token cache is an encrypted file under `~/.cache/.IdentityService`, and its encryption key lives in the kernel keyring. That key is lost on reboot and, on most systems, after 3 days without use (`kernel.keys.persistent_keyring_expiry`, default 259200 seconds), so `a365 auth login` is needed again after either. An administrator can raise that sysctl to keep sign-ins longer. `a365 auth logout` deletes the cache file and does not need libsecret.
+
 A built-in client ID is provided by default. If your tenant requires a custom app registration, set your own via `--client-id` or `A365_CLIENT_ID`.
 
 ```bash
