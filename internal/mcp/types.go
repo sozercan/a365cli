@@ -10,10 +10,10 @@ type JSONRPCRequest struct {
 
 // JSONRPCResponse is a JSON-RPC 2.0 response.
 type JSONRPCResponse struct {
-	JSONRPC string     `json:"jsonrpc"`
-	ID      int        `json:"id"`
-	Result  *Result    `json:"result,omitempty"`
-	Error   *RPCError  `json:"error,omitempty"`
+	JSONRPC string    `json:"jsonrpc"`
+	ID      int       `json:"id"`
+	Result  *Result   `json:"result,omitempty"`
+	Error   *RPCError `json:"error,omitempty"`
 }
 
 // RPCError is a JSON-RPC error object.
@@ -32,14 +32,17 @@ type Result struct {
 	Content []Content `json:"content,omitempty"`
 	// IsError is set by tools/call responses when the tool itself failed.
 	IsError bool `json:"isError,omitempty"`
+	// StructuredContent is the tools/call result as a JSON object. Servers
+	// such as Work IQ put results only here, leaving Content empty.
+	StructuredContent map[string]any `json:"structuredContent,omitempty"`
 	// For tools/list responses
 	Tools []ToolInfo `json:"tools,omitempty"`
 	// NextCursor is set on a tools/list page when more tools follow.
 	NextCursor string `json:"nextCursor,omitempty"`
 	// For initialize responses
-	ServerInfo   *ServerInfo `json:"serverInfo,omitempty"`
-	ProtocolVersion string   `json:"protocolVersion,omitempty"`
-	Capabilities any        `json:"capabilities,omitempty"`
+	ServerInfo      *ServerInfo `json:"serverInfo,omitempty"`
+	ProtocolVersion string      `json:"protocolVersion,omitempty"`
+	Capabilities    any         `json:"capabilities,omitempty"`
 }
 
 // Content is a single content block in an MCP result.

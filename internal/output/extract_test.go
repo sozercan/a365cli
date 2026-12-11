@@ -24,6 +24,49 @@ func TestExtractContent_JSONObject(t *testing.T) {
 	}
 }
 
+// Work IQ returns results only in structuredContent, with an empty content array.
+func TestExtractContent_StructuredContent(t *testing.T) {
+	resp := &mcp.JSONRPCResponse{Result: &mcp.Result{
+		StructuredContent: map[string]any{"statusCode": float64(200), "data": map[string]any{"id": "m1"}},
+	}}
+	data, err := ExtractContent(resp)
+	if err != nil {
+		t.Fatalf("ExtractContent: %v", err)
+	}
+	if data["statusCode"] != float64(200) {
+		t.Errorf("data = %v", data)
+	}
+}
+
+func TestExtractContent_StructuredContentUnwrapsRawResponse(t *testing.T) {
+	resp := &mcp.JSONRPCResponse{Result: &mcp.Result{
+		StructuredContent: map[string]any{"rawResponse": `{"value":[{"id":"m1"}]}`, "message": "ok"},
+	}}
+	data, err := ExtractContent(resp)
+	if err != nil {
+		t.Fatalf("ExtractContent: %v", err)
+	}
+	if _, ok := data["value"]; !ok {
+		t.Errorf("data = %v, want the decoded rawResponse", data)
+	}
+}
+
+func TestExtractContent_EmptyStructuredContent(t *testing.T) {
+	data, err := ExtractContent(&mcp.JSONRPCResponse{Result: &mcp.Result{StructuredContent: map[string]any{}}})
+	if err != nil || data == nil || len(data) != 0 {
+		t.Fatalf("data=%v err=%v, want an empty result", data, err)
+	}
+
+	// An empty structured object alongside text content falls back to the text.
+	data, err = ExtractContent(&mcp.JSONRPCResponse{Result: &mcp.Result{
+		StructuredContent: map[string]any{},
+		Content:           []mcp.Content{{Type: "text", Text: `{"id":"t1"}`}},
+	}})
+	if err != nil || data["id"] != "t1" {
+		t.Fatalf("data=%v err=%v, want the text result", data, err)
+	}
+}
+
 func TestExtractContent_JSONArray(t *testing.T) {
 	resp := &mcp.JSONRPCResponse{
 		Result: &mcp.Result{

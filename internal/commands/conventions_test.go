@@ -20,7 +20,7 @@ import (
 
 var writeVerbs = map[string]bool{
 	"accept": true, "add": true, "bulk": true, "cancel": true, "configure": true,
-	"copy": true, "create": true, "decline": true, "delete": true, "edit": true, "end": true,
+	"copy": true, "create": true, "decline": true, "delete": true, "do": true, "edit": true, "end": true,
 	"flag": true, "forward": true, "ingest": true, "move": true, "post": true,
 	"remove": true, "rename": true, "reply": true, "send": true, "set": true,
 	"share": true, "start": true, "tentatively": true, "update": true, "upload": true,
@@ -30,7 +30,7 @@ var writeVerbs = map[string]bool{
 // natural-language query). Every CallToolData call must
 // classify as read or write so new verbs cannot slip past the guard checks.
 var readVerbs = map[string]bool{
-	"ask": true, "check": true, "copilot": true, "download": true, "evaluate": true, "find": true,
+	"ask": true, "call": true, "check": true, "copilot": true, "download": true, "evaluate": true, "fetch": true, "find": true,
 	"get": true, "list": true, "query": true, "read": true, "retrieve": true,
 	"search": true, "validate": true, "who": true,
 }

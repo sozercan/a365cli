@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/commands"
+	"github.com/sozercan/a365cli/internal/config"
 	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/output"
 )
@@ -110,12 +111,16 @@ func SetupTestServerWithSchemas(t *testing.T, toolResponses map[string]string, t
 
 	t.Cleanup(func() { server.Close() })
 	t.Setenv("A365_ENDPOINT", server.URL+"/")
+	t.Setenv("A365_WORKIQ_ENDPOINT", server.URL+"/"+config.WorkIQServer+"/")
 
 	var buf bytes.Buffer
 	ctx := &commands.Context{
 		Ctx: context.Background(),
 		TokenProvider: func(ctx context.Context) (string, error) {
 			return "test-token", nil
+		},
+		WorkIQTokenProvider: func(ctx context.Context) (string, error) {
+			return "test-workiq-token", nil
 		},
 		Output:  &output.Formatter{Format: output.FormatJSON, Writer: &buf},
 		UserUPN: "test@example.com",

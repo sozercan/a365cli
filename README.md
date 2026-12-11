@@ -4,7 +4,7 @@ A standalone, agent-friendly CLI for Microsoft 365 via [agent365](https://agent3
 
 ## Features
 
-- **19 M365 services** — Teams, Mail, Calendar, Planner, SharePoint, OneDrive, Word, Excel, Copilot, Admin, Triggers, WebSearch, and more
+- **20 M365 services** — Teams, Mail, Calendar, Planner, SharePoint, OneDrive, Word, Excel, Copilot, Admin, Triggers, WebSearch, and more
 - **170+ MCP tools** — full API coverage with dynamic server discovery
 - **Agent-friendly** — structured `--output=json` for LLM tool use, `--no-input` for non-interactive execution, `--dry-run` for safe exploration
 - **Three output modes** — human tables (default), JSON for scripting, TSV for piping
@@ -125,6 +125,10 @@ a365 auth login
 # Login without a local browser (SSH / headless; forward port 8400 first)
 a365 auth login --no-browser
 
+# Work IQ uses the regular login; this is a fallback for tenants that consented
+# only Microsoft's Work IQ CLI app (headless uses port 12798)
+a365 auth login --workiq
+
 # Check for cached account metadata (does not validate a live token)
 a365 auth status
 
@@ -140,6 +144,8 @@ a365 auth logout
 | `A365_CLIENT_ID` | `--client-id` | Entra app client ID (default: `aebc6443-996d-45c2-90f0-388ff96faa56`) |
 | `A365_TENANT_ID` | `--tenant-id` | Entra tenant ID (optional, defaults to `organizations`) |
 | `A365_ENDPOINT` | — | Override the agent365 base URL |
+| `A365_WORKIQ_CLIENT_ID` | — | Pin Work IQ to this client's `auth login --workiq` sign-in (default: try the regular login, then Microsoft's Work IQ CLI app) |
+| `A365_WORKIQ_ENDPOINT` | — | Override the Work IQ MCP endpoint |
 | `A365_MCP_RESPONSE_HEADER_TIMEOUT` | — | Override the MCP HTTP response-header timeout (for example `180s`, `5m`) |
 | `A365_COPILOT_RESPONSE_HEADER_TIMEOUT` | — | Override the Copilot MCP response-header timeout (default: `5m`) |
 
@@ -179,6 +185,7 @@ CLI flags and env vars always take precedence over config file values.
 | [Knowledge](docs/knowledge.md) | — | 5 | Federated knowledge |
 | [NLWeb](docs/nlweb.md) | — | 3 | Natural language search |
 | [W365](docs/w365.md) | — | 3 | Windows 365 for Agents Cloud PC sessions |
+| [Work IQ](docs/workiq.md) | — | 13 | Copilot answers, grounded retrieval, Graph entities and schemas |
 
 Plus: `config` for settings, hidden `api` for MCP exploration.
 

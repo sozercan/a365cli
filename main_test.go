@@ -56,3 +56,22 @@ func TestPrepareAuthenticatedCommandSkipsNonServiceCommands(t *testing.T) {
 		t.Fatalf("non-service command error: %v", err)
 	}
 }
+
+func TestTargetsWorkIQ(t *testing.T) {
+	tests := []struct {
+		cmd, tools, call string
+		want             bool
+	}{
+		{"api tools <service>", "workiq", "", true},
+		{"api tools <service> <tool>", "workiq", "", true},
+		{"api call <service> <tool> <args>", "", "workiq", true},
+		{"api tools <service>", "mail", "", false},
+		{"api call <service> <tool> <args>", "", "mcp_MailTools", false},
+		{"api servers", "", "", false},
+	}
+	for _, tt := range tests {
+		if got := targetsWorkIQ(tt.cmd, tt.tools, tt.call); got != tt.want {
+			t.Errorf("targetsWorkIQ(%q, %q, %q) = %v, want %v", tt.cmd, tt.tools, tt.call, got, tt.want)
+		}
+	}
+}
