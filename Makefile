@@ -135,7 +135,7 @@ define install_binary
 	trap - 0 1 2 15
 endef
 
-.PHONY: build build-cgo build-adhoc build-static install install-cgo install-adhoc install-static release-check test test-short clean lint fmt vet help
+.PHONY: build build-cgo build-adhoc build-static install install-cgo install-adhoc install-static release-check test test-short clean lint check fmt vet help
 
 ## build: Build the canonical native binary (macOS requires explicit certificate signing)
 build: build-cgo
@@ -209,6 +209,11 @@ vet:
 
 ## lint: Run fmt and vet
 lint: fmt vet
+
+## check: Run the CI gate locally (vet, tests incl. convention tests, golangci-lint)
+check: vet
+	A365_DISABLE_PERSISTENT_TOKEN_CACHE=1 $(GO) test ./... -count=1
+	golangci-lint run ./...
 
 ## help: Show this help
 help:

@@ -64,4 +64,4 @@ If `api discover` shows a server not in the CLI:
 
 1. Add it to `config.go`: `"myservice": "mcp_MyServer"`
 2. Probe it: `a365 api tools myservice`
-3. If it has tools, create a command package following [CONTRIBUTING.md](../CONTRIBUTING.md)
+3. If it has tools, add a command package modelled on an existing service; `make check` flags missing registration, docs, or safety guards
