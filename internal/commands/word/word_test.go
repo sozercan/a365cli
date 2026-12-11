@@ -5,26 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
 
 func TestWordCreateCmd_DryRun(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "CreateDocument",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"fileName":      map[string]any{"type": "string"},
-					"contentInHtml": map[string]any{"type": "string"},
-					"shareWith":     map[string]any{"type": "string"},
-				},
-				"required": []any{"fileName"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "word", "CreateDocument")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -57,21 +42,7 @@ func TestWordCreateCmd_DryRun(t *testing.T) {
 }
 
 func TestWordCommentCmd_DryRun(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "AddComment",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"driveId":    map[string]any{"type": "string"},
-					"documentId": map[string]any{"type": "string"},
-					"newComment": map[string]any{"type": "string"},
-				},
-				"required": []any{"driveId", "documentId", "newComment"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "word", "AddComment")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -108,22 +79,7 @@ func TestWordCommentCmd_DryRun(t *testing.T) {
 }
 
 func TestWordReplyCmd_DryRun(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "ReplyToComment",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"commentId":  map[string]any{"type": "string"},
-					"driveId":    map[string]any{"type": "string"},
-					"documentId": map[string]any{"type": "string"},
-					"newComment": map[string]any{"type": "string"},
-				},
-				"required": []any{"commentId", "driveId", "documentId", "newComment"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "word", "ReplyToComment")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 

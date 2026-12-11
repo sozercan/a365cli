@@ -2,72 +2,71 @@
 
 Manage SharePoint Online files and folders with Unix-style commands. Also available as `a365 sp`.
 
+Files and folders are addressed by **document library ID** (also called a drive ID) and **item ID** (a DriveItem ID). Use `find` → `libs` → `ls` or `search` to discover them; `search` results carry the library ID in `parentReference.driveId`.
+
 ## Commands
 
 | Command | Description | Key Arguments |
 |---------|-------------|---------------|
-| `sharepoint find` | Find SharePoint sites | `--query` `--site-url` |
-| `sharepoint libs` | List document libraries in a site | `--site-id` `--site-path` `--default` |
-| `sharepoint ls` | List folder contents | `<drive-id>` `--folder-path` `--folder-id` |
-| `sharepoint get` | Get file/folder metadata | `--drive-id` `--item-path` `--item-id` `--url` |
-| `sharepoint cat` | Read a text file | `<drive-id>` `--file-path` `--file-id` `--binary` |
-| `sharepoint search` | Search for files or folders | `<query>` `--drive-id` `--site-id` |
-| `sharepoint mkdir` | Create a folder | `<drive-id>` `<parent-path>` `<folder-name>` |
-| `sharepoint write` | Create a text file | `<drive-id>` `<folder-path>` `<file-name>` `--content` `--content-base64` |
-| `sharepoint upload` | Upload a file from URL | `<source-url>` `<drive-id>` `<folder-path>` `<file-name>` |
-| `sharepoint rm` | Delete a file or folder | `<drive-id>` `--item-path` `--item-id` |
-| `sharepoint mv` | Move a file or folder | `<src-drive>` `<src-path>` `<dst-drive>` `<dst-folder>` |
-| `sharepoint cp` | Copy a file or folder | `<src-drive>` `<src-path>` `<dst-drive>` `<dst-folder>` |
-| `sharepoint rename` | Rename a file or folder | `<drive-id>` `<item-path>` `<new-name>` |
-| `sharepoint share` | Create a sharing link | `<drive-id>` `<item-path>` `<type>` `<scope>` |
-| `sharepoint label` | Set sensitivity label on a file | `<drive-id>` `<item-id>` `<label-id>` |
-| `sharepoint status` | Check async operation status | `<operation-url>` |
+| `sharepoint find` | Find SharePoint sites | `--query` `--cursor` |
+| `sharepoint libs` | List document libraries in a site | `--site-id` `--default` `--cursor` |
+| `sharepoint ls` | List folder contents | `<library-id>` `--folder-id` `--cursor` |
+| `sharepoint get` | Get file/folder metadata | `<library-id>` `<item-id>` or `--url` |
+| `sharepoint cat` | Read a small file | `<library-id>` `<file-id>` `--binary` |
+| `sharepoint search` | Search for files or folders by name | `<query>` `--library-id` `--cursor` |
+| `sharepoint mkdir` | Create a folder | `<library-id>` `<folder-name>` `--parent-id` |
+| `sharepoint write` | Create a small text or binary file | `<library-id>` `<file-name>` `--parent-id` and one of `--content`, `--file`, `--content-base64` |
+| `sharepoint upload` | Copy a file from a SharePoint or OneDrive URL into a library (server-side, async; for local files use `write --file`) | `<source-url>` `<library-id>` `--folder-id` `--file-name` |
+| `sharepoint rm` | Delete a file or folder | `<library-id>` `<item-id>` `--etag` |
+| `sharepoint mv` | Move a file or folder | `<src-library-id>` `<item-id>` `<dest-library-id>` `<dest-folder-id>` `--new-name` |
+| `sharepoint cp` | Copy a file or folder (async) | `<src-library-id>` `<item-id>` `<dest-library-id>` `<dest-folder-id>` `--new-name` |
+| `sharepoint rename` | Rename a file or folder | `<library-id>` `<item-id>` `<new-name>` `--etag` |
+| `sharepoint share` | Share a file or folder with people | `<library-id>` `<item-id>` `--to` `--role` `--message` `--no-notify` |
+| `sharepoint labels` | List available sensitivity labels | |
+| `sharepoint label` | Set sensitivity label on a file | `<library-id>` `<file-id>` `<label-id>` `--justification` |
+| `sharepoint status` | Check async operation status | `<operation-token>` |
 
 ## Examples
 
 ```bash
-# Find a SharePoint site by name
+# Find a site, then its document libraries
 a365 sp find --query "Engineering"
+a365 sp libs --site-id SITE_ID
 
-# Look up a site by its URL
-a365 sp find --site-url "https://contoso.sharepoint.com/sites/engineering"
+# Browse a library (root, then a subfolder)
+a365 sp ls LIBRARY_ID
+a365 sp ls LIBRARY_ID --folder-id FOLDER_ID
 
-# List document libraries in a site
-a365 sp libs --site-path /sites/engineering
-
-# Browse files in a library
-a365 sp ls DRIVE_ID --folder-path /Documents/Reports
-
-# Read a text file
-a365 sp cat DRIVE_ID --file-path /Documents/README.md
-
-# Search across a site
-a365 sp search "quarterly report" --site-id SITE_ID
+# Search by file name and read a file
+a365 sp search "quarterly report"
+a365 sp cat LIBRARY_ID FILE_ID
 
 # Create a folder and write a file into it
-a365 sp mkdir DRIVE_ID /Documents "Meeting Notes"
-a365 sp write DRIVE_ID /Documents/Meeting\ Notes notes.txt --content "# Notes\n\nAction items..."
+a365 sp mkdir LIBRARY_ID "Meeting Notes"
+a365 sp write LIBRARY_ID notes.txt --parent-id FOLDER_ID --content "# Notes"
+a365 sp write LIBRARY_ID report.pdf --parent-id FOLDER_ID --file ./report.pdf   # local file, under 5 MB
 
-# Upload a file from a URL
-a365 sp upload "https://example.com/report.pdf" DRIVE_ID /Documents report.pdf
+# Copy a file from another SharePoint/OneDrive location into a library
+a365 sp upload "https://contoso.sharepoint.com/sites/eng/Shared Documents/report.pdf" LIBRARY_ID
 
-# Move, copy, and rename files
-a365 sp mv DRIVE_A /old/path.docx DRIVE_B /new/folder
-a365 sp cp DRIVE_ID /src/template.xlsx DRIVE_ID /dst
-a365 sp rename DRIVE_ID /Documents/draft.docx "final.docx"
+# Move, copy, and rename
+a365 sp mv LIBRARY_A ITEM_ID LIBRARY_B FOLDER_ID
+a365 sp cp LIBRARY_ID ITEM_ID LIBRARY_ID FOLDER_ID --new-name template-copy.xlsx
+a365 sp rename LIBRARY_ID ITEM_ID "final.docx"
 
-# Share a file (view link, org-wide)
-a365 sp share DRIVE_ID /Documents/report.pdf view organization
+# Check status of an async copy
+a365 sp status OPERATION_TOKEN
+
+# Give two people edit access
+a365 sp share LIBRARY_ID ITEM_ID --to alice@contoso.com --to bob@contoso.com --role write
 
 # Apply a sensitivity label
-a365 sp label DRIVE_ID ITEM_ID LABEL_ID
+a365 sp labels
+a365 sp label LIBRARY_ID FILE_ID LABEL_ID
 
 # Delete a file (prompts for confirmation)
-a365 sp rm DRIVE_ID --item-path /Documents/old-report.pdf
+a365 sp rm LIBRARY_ID ITEM_ID
 
-# Check status of an async copy/move operation
-a365 sp status "https://contoso.sharepoint.com/_api/..."
-
-# Get metadata for a file by SharePoint URL
+# Get metadata for a file by URL
 a365 sp get --url "https://contoso.sharepoint.com/sites/eng/Shared Documents/spec.docx"
 ```

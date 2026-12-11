@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
 
@@ -36,20 +35,7 @@ func TestPlansListCmd_Run(t *testing.T) {
 }
 
 func TestTasksCreateCmd_DryRun(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "CreateTask",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"planId": map[string]any{"type": "string"},
-					"title":  map[string]any{"type": "string"},
-				},
-				"required": []any{"planId", "title"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "planner", "CreateTask")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -78,20 +64,7 @@ func TestTasksCreateCmd_DryRun(t *testing.T) {
 }
 
 func TestTasksUpdateCmd_DryRunValidatesActualArgs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "UpdateTask",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"taskId": map[string]any{"type": "string"},
-					"title":  map[string]any{"type": "string"},
-				},
-				"required": []any{"taskId"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "planner", "UpdateTask")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 

@@ -4,36 +4,11 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
 
 func TestAdminSetLicenseCmd_DryRun(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "mcp_Admin365_LicenseMgmtTools",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"userId": map[string]any{"type": "string"},
-					"addLicenses": map[string]any{
-						"type": "array",
-						"items": map[string]any{
-							"type":                 "object",
-							"additionalProperties": false,
-							"properties": map[string]any{
-								"skuId": map[string]any{"type": "string"},
-							},
-							"required": []any{"skuId"},
-						},
-					},
-					"removeLicenses": map[string]any{"type": "array"},
-				},
-				"required": []any{"userId", "addLicenses", "removeLicenses"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "admin", "mcp_Admin365_LicenseMgmtTools")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -63,30 +38,8 @@ func TestAdminSetLicenseCmd_DryRun(t *testing.T) {
 }
 
 func TestAdminSetLicenseCmd_DryRunUsesEmptyArraysForOmittedChanges(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "mcp_Admin365_LicenseMgmtTools",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"userId": map[string]any{"type": "string"},
-					"addLicenses": map[string]any{
-						"type": "array",
-						"items": map[string]any{
-							"type": "object",
-						},
-					},
-					"removeLicenses": map[string]any{
-						"type":  "array",
-						"items": map[string]any{"type": "string"},
-					},
-				},
-				"required": []any{"userId", "addLicenses", "removeLicenses"},
-			},
-		},
-	}
-	ctx, _ := testutil.SetupTestServerWithSchemas(t, nil, schemas)
+	schemas := testutil.SnapshotSchemas(t, "admin", "mcp_Admin365_LicenseMgmtTools")
+	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
 	cmd := &AdminSetLicenseCmd{
@@ -95,5 +48,13 @@ func TestAdminSetLicenseCmd_DryRunUsesEmptyArraysForOmittedChanges(t *testing.T)
 	}
 	if err := cmd.Run(ctx); err != nil {
 		t.Fatalf("Run() error: %v", err)
+	}
+
+	var result map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
+		t.Fatalf("output is not valid JSON: %v\n%s", err, buf.String())
+	}
+	if val, ok := result["validation"].(map[string]any); !ok || val["valid"] != true {
+		t.Errorf("expected valid=true, got %v", result["validation"])
 	}
 }

@@ -164,7 +164,7 @@ CLI flags and env vars always take precedence over config file values.
 | [Mail](docs/mail.md) | `email` | 21 | Search, send, reply, forward, drafts, attachments, threading |
 | [Calendar](docs/calendar.md) | `cal` | 13 | Events, RSVP, scheduling, rooms |
 | [Planner](docs/planner.md) | — | 12 | Plans, tasks, goals |
-| [SharePoint](docs/sharepoint.md) | `sp` | 16 | Files, folders, sites, sharing |
+| [SharePoint](docs/sharepoint.md) | `sp` | 17 | Files, folders, sites, sharing, labels |
 | [SharePoint Lists](docs/sp-lists.md) | — | 13 | Lists, items, columns |
 | [OneDrive](docs/onedrive-remote.md) | `odr` | 12 | Personal OneDrive file management |
 | [Me](docs/me.md) | — | 5 | User profiles, org chart |
@@ -245,6 +245,7 @@ a365 api servers --probe              # List all servers with tool counts
 a365 api discover                     # Live server catalog from gateway
 a365 api tools teams                  # List tools and required params
 a365 api call me GetMyDetails '{}'    # Raw MCP tool call
+a365 api coverage                     # Diff live schemas against testdata/mcp-tools.json
 ```
 
 ## Shell Completion

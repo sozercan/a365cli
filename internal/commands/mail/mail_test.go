@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/commands"
-	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
 
@@ -60,18 +59,7 @@ func TestMailGetCmd_Run(t *testing.T) {
 }
 
 func TestMailSendCmd_DryRunValidatesActualArgsAndRedactsPayload(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "SendEmailWithAttachments",
-			InputSchema: mailObjectSchema(map[string]string{
-				"to":      "array",
-				"cc":      "array",
-				"bcc":     "array",
-				"subject": "string",
-				"body":    "string",
-			}),
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "mail", "SendEmailWithAttachments")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -116,16 +104,7 @@ func TestMailDeleteCmd_NoInput(t *testing.T) {
 }
 
 func TestMailReplyCmd_DryRunUsesActualArgsAndRedactsComment(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "ReplyToMessage",
-			InputSchema: mailObjectSchema(map[string]string{
-				"id":              "string",
-				"comment":         "string",
-				"sendImmediately": "boolean",
-			}, "id"),
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "mail", "ReplyToMessage")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -143,20 +122,7 @@ func TestMailReplyCmd_DryRunUsesActualArgsAndRedactsComment(t *testing.T) {
 }
 
 func TestMailUpdateCmd_DryRunValidatesActualArgs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "UpdateMessage",
-			InputSchema: mailObjectSchema(map[string]string{
-				"id":          "string",
-				"subject":     "string",
-				"body":        "string",
-				"importance":  "string",
-				"categories":  "array",
-				"contentType": "string",
-				"sensitivity": "string",
-			}, "id"),
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "mail", "UpdateMessage")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -180,23 +146,9 @@ func TestMailUpdateCmd_DryRunValidatesActualArgs(t *testing.T) {
 }
 
 func TestMailUploadCmd_LargeDryRunUsesLargeToolSchemaAndRedactsContent(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "UploadAttachment",
-			InputSchema: mailObjectSchema(map[string]string{
-				"smallOnly": "boolean",
-			}, "smallOnly"),
-		},
-		{
-			Name: "UploadLargeAttachment",
-			InputSchema: mailObjectSchema(map[string]string{
-				"messageId":     "string",
-				"fileName":      "string",
-				"contentBase64": "string",
-				"contentType":   "string",
-			}, "messageId", "fileName", "contentBase64"),
-		},
-	}
+	// Advertise only the large-attachment tool: if the command picked
+	// UploadAttachment instead, validation would fail as "not listed".
+	schemas := testutil.SnapshotSchemas(t, "mail", "UploadLargeAttachment")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -215,15 +167,7 @@ func TestMailUploadCmd_LargeDryRunUsesLargeToolSchemaAndRedactsContent(t *testin
 }
 
 func TestMailDraftAttachmentsCmd_DryRunRedactsURIs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "AddDraftAttachments",
-			InputSchema: mailObjectSchema(map[string]string{
-				"messageId":      "string",
-				"attachmentUris": "array",
-			}, "messageId", "attachmentUris"),
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "mail", "AddDraftAttachments")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -250,18 +194,12 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 	tests := []struct {
 		name      string
 		toolName  string
-		schema    map[string]any
 		run       func(*commands.Context) error
 		forbidden []string
 	}{
 		{
 			name:     "reply all",
 			toolName: "ReplyAllToMessage",
-			schema: mailObjectSchema(map[string]string{
-				"id":              "string",
-				"comment":         "string",
-				"sendImmediately": "boolean",
-			}, "id"),
 			run: func(ctx *commands.Context) error {
 				return (&MailReplyAllCmd{ID: "msg-001", Comment: "Private reply-all text", Send: true}).Run(ctx)
 			},
@@ -270,11 +208,6 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 		{
 			name:     "forward",
 			toolName: "ForwardMessage",
-			schema: mailObjectSchema(map[string]string{
-				"messageId":    "string",
-				"additionalTo": "array",
-				"introComment": "string",
-			}, "messageId"),
 			run: func(ctx *commands.Context) error {
 				return (&MailForwardCmd{ID: "msg-001", To: []string{"alice@contoso.com"}, Comment: "Private forward note"}).Run(ctx)
 			},
@@ -283,9 +216,6 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 		{
 			name:     "delete",
 			toolName: "DeleteMessage",
-			schema: mailObjectSchema(map[string]string{
-				"id": "string",
-			}, "id"),
 			run: func(ctx *commands.Context) error {
 				return (&MailDeleteCmd{ID: "msg-001"}).Run(ctx)
 			},
@@ -293,10 +223,6 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 		{
 			name:     "flag",
 			toolName: "FlagEmail",
-			schema: mailObjectSchema(map[string]string{
-				"messageId":  "string",
-				"flagStatus": "string",
-			}, "messageId", "flagStatus"),
 			run: func(ctx *commands.Context) error {
 				return (&MailFlagCmd{ID: "msg-001", Status: "Flagged"}).Run(ctx)
 			},
@@ -304,12 +230,6 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 		{
 			name:     "create draft",
 			toolName: "CreateDraftMessage",
-			schema: mailObjectSchema(map[string]string{
-				"to":      "array",
-				"cc":      "array",
-				"subject": "string",
-				"body":    "string",
-			}),
 			run: func(ctx *commands.Context) error {
 				return (&MailDraftCmd{
 					To:      []string{"alice@contoso.com"},
@@ -323,9 +243,6 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 		{
 			name:     "send draft",
 			toolName: "SendDraftMessage",
-			schema: mailObjectSchema(map[string]string{
-				"id": "string",
-			}, "id"),
 			run: func(ctx *commands.Context) error {
 				return (&MailSendDraftCmd{ID: "msg-001"}).Run(ctx)
 			},
@@ -333,10 +250,6 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 		{
 			name:     "delete attachment",
 			toolName: "DeleteAttachment",
-			schema: mailObjectSchema(map[string]string{
-				"messageId":    "string",
-				"attachmentId": "string",
-			}, "messageId", "attachmentId"),
 			run: func(ctx *commands.Context) error {
 				return (&MailDeleteAttachCmd{MessageID: "msg-001", AttachmentID: "attachment-001"}).Run(ctx)
 			},
@@ -344,14 +257,6 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 		{
 			name:     "update draft",
 			toolName: "UpdateDraft",
-			schema: mailObjectSchema(map[string]string{
-				"messageId": "string",
-				"to":        "array",
-				"cc":        "array",
-				"bcc":       "array",
-				"subject":   "string",
-				"body":      "string",
-			}, "messageId"),
 			run: func(ctx *commands.Context) error {
 				return (&MailUpdateDraftCmd{
 					MessageID: "msg-001",
@@ -373,9 +278,6 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 		{
 			name:     "reply with full thread",
 			toolName: "ReplyWithFullThread",
-			schema: mailObjectSchema(map[string]string{
-				"messageId": "string",
-			}, "messageId"),
 			run: func(ctx *commands.Context) error {
 				return (&MailReplyThreadCmd{MessageID: "msg-001"}).Run(ctx)
 			},
@@ -383,9 +285,6 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 		{
 			name:     "reply all with full thread",
 			toolName: "ReplyAllWithFullThread",
-			schema: mailObjectSchema(map[string]string{
-				"messageId": "string",
-			}, "messageId"),
 			run: func(ctx *commands.Context) error {
 				return (&MailReplyAllThreadCmd{MessageID: "msg-001"}).Run(ctx)
 			},
@@ -393,9 +292,6 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 		{
 			name:     "forward with full thread",
 			toolName: "ForwardMessageWithFullThread",
-			schema: mailObjectSchema(map[string]string{
-				"messageId": "string",
-			}, "messageId"),
 			run: func(ctx *commands.Context) error {
 				return (&MailForwardThreadCmd{MessageID: "msg-001"}).Run(ctx)
 			},
@@ -404,10 +300,7 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, []mcp.ToolInfo{{
-				Name:        tt.toolName,
-				InputSchema: tt.schema,
-			}})
+			ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, testutil.SnapshotSchemas(t, "mail", tt.toolName))
 			ctx.DryRun = true
 
 			if err := tt.run(ctx); err != nil {
@@ -417,29 +310,6 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 			assertMailDryRunValid(t, decodeMailDryRunResult(t, buf.Bytes()))
 			assertOutputOmits(t, buf.String(), tt.forbidden...)
 		})
-	}
-}
-
-func mailObjectSchema(properties map[string]string, required ...string) map[string]any {
-	props := make(map[string]any, len(properties))
-	for name, propertyType := range properties {
-		property := map[string]any{"type": propertyType}
-		if propertyType == "array" {
-			property["items"] = map[string]any{"type": "string"}
-		}
-		props[name] = property
-	}
-
-	requiredValues := make([]any, len(required))
-	for i, name := range required {
-		requiredValues[i] = name
-	}
-
-	return map[string]any{
-		"type":                 "object",
-		"properties":           props,
-		"required":             requiredValues,
-		"additionalProperties": false,
 	}
 }
 

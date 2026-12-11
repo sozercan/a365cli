@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,7 +16,12 @@ import (
 )
 
 // APIDiscoverCmd discovers available MCP servers from the agent365 gateway.
-type APIDiscoverCmd struct{}
+type APIDiscoverCmd struct {
+	All bool `help:"Include per-tenant custom (OOB_*) Dataverse servers, which can number in the thousands"`
+}
+
+// customServerPrefix marks tenant-specific Dataverse custom servers.
+const customServerPrefix = "OOB_"
 
 func (c *APIDiscoverCmd) Run(ctx *commands.Context) error {
 	if err := ctx.EnsureAuth(); err != nil {
@@ -87,18 +93,34 @@ func (c *APIDiscoverCmd) Run(ctx *commands.Context) error {
 		}
 	}
 
+	return ctx.Output.PrintList("servers", output.APIDiscoverColumns, discoverRows(servers, c.All))
+}
+
+// discoverRows flattens catalog entries, marks the ones already configured
+// under a service alias, and hides custom OOB_* servers unless all is set.
+func discoverRows(servers []map[string]any, all bool) []map[string]any {
+	aliases := map[string]string{}
+	for alias, server := range config.Servers {
+		aliases[server] = alias
+	}
 	rows := make([]map[string]any, 0, len(servers))
 	for _, s := range servers {
-		row := map[string]any{
-			"name":     getString(s, "mcpServerName", "name", "mcpServerUniqueName"),
+		name := getString(s, "mcpServerName", "name", "mcpServerUniqueName")
+		if !all && strings.HasPrefix(name, customServerPrefix) {
+			continue
+		}
+		rows = append(rows, map[string]any{
+			"name":     name,
+			"service":  aliases[name],
 			"url":      getString(s, "url", "endpoint"),
 			"scope":    getString(s, "scope"),
 			"audience": getString(s, "audience"),
-		}
-		rows = append(rows, row)
+		})
 	}
-
-	return ctx.Output.PrintList("servers", output.APIDiscoverColumns, rows)
+	sort.SliceStable(rows, func(i, j int) bool {
+		return rows[i]["name"].(string) < rows[j]["name"].(string)
+	})
+	return rows
 }
 
 func discoverURL(baseURL string) (string, error) {

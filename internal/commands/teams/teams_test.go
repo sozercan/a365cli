@@ -15,6 +15,7 @@ import (
 	"github.com/sozercan/a365cli/internal/commands"
 	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/output"
+	"github.com/sozercan/a365cli/internal/testutil"
 )
 
 // setupTestServer creates a mock MCP server and returns a wired commands.Context,
@@ -260,20 +261,7 @@ func TestChatsSendCmd_Run(t *testing.T) {
 }
 
 func TestChatsSendCmd_DryRun(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "SendMessageToChat",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"chatId":  map[string]any{"type": "string"},
-					"content": map[string]any{"type": "string"},
-				},
-				"required": []any{"chatId", "content"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "teams", "SendMessageToChat")
 	ctx, buf, cleanup := setupTestServerWithSchemas(t, nil, schemas)
 	defer cleanup()
 	ctx.DryRun = true
@@ -497,21 +485,7 @@ func TestChatsListCmd_Run(t *testing.T) {
 }
 
 func TestChannelsPostCmd_DryRun(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "SendMessageToChannel",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"teamId":    map[string]any{"type": "string"},
-					"channelId": map[string]any{"type": "string"},
-					"content":   map[string]any{"type": "string"},
-				},
-				"required": []any{"teamId", "channelId", "content"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "teams", "SendMessageToChannel")
 	ctx, buf, cleanup := setupTestServerWithSchemas(t, nil, schemas)
 	defer cleanup()
 	ctx.DryRun = true
@@ -548,19 +522,7 @@ func TestChannelsPostCmd_DryRun(t *testing.T) {
 }
 
 func TestChatsDeleteCmd_DryRun(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "DeleteChat",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"chatId": map[string]any{"type": "string"},
-				},
-				"required": []any{"chatId"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "teams", "DeleteChat")
 	ctx, buf, cleanup := setupTestServerWithSchemas(t, nil, schemas)
 	defer cleanup()
 	ctx.DryRun = true
@@ -590,21 +552,7 @@ func TestChatsDeleteCmd_DryRun(t *testing.T) {
 }
 
 func TestChatsCreateCmd_DryRunRedactsTopicAndMembers(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "CreateChat",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"chatType":     map[string]any{"type": "string"},
-					"members_upns": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"topic":        map[string]any{"type": "string"},
-				},
-				"required": []any{"chatType", "members_upns"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "teams", "CreateChat")
 	ctx, buf, cleanup := setupTestServerWithSchemas(t, nil, schemas)
 	defer cleanup()
 	ctx.DryRun = true
@@ -635,20 +583,7 @@ func TestChatsCreateCmd_DryRunRedactsTopicAndMembers(t *testing.T) {
 }
 
 func TestChatsUpdateCmd_DryRunRedactsTopic(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "UpdateChat",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"chatId": map[string]any{"type": "string"},
-					"topic":  map[string]any{"type": "string"},
-				},
-				"required": []any{"chatId"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "teams", "UpdateChat")
 	ctx, buf, cleanup := setupTestServerWithSchemas(t, nil, schemas)
 	defer cleanup()
 	ctx.DryRun = true
@@ -662,6 +597,9 @@ func TestChatsUpdateCmd_DryRunRedactsTopic(t *testing.T) {
 	var result map[string]any
 	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
 		t.Fatalf("output is not valid JSON: %v\n%s", err, buf.String())
+	}
+	if val, ok := result["validation"].(map[string]any); !ok || val["valid"] != true {
+		t.Errorf("expected valid=true, got %v", result["validation"])
 	}
 	if result["topicLength"] != float64(len(topic)) {
 		t.Errorf("expected topicLength=%d, got %v", len(topic), result["topicLength"])
@@ -699,7 +637,7 @@ func TestChannelsCreatePrivateCmd_UsesLiveSchemaToolAndArgs(t *testing.T) {
 	}
 }
 
-func TestChatsAddMemberCmd_PreservesRoleArguments(t *testing.T) {
+func TestChatsAddMemberCmd_SendsUserID(t *testing.T) {
 	calls := make(chan recordedToolCall, 1)
 	ctx, _, cleanup := setupTestServerWithRecorder(t, map[string]string{
 		"AddChatMember": `{"id":"membership-001"}`,
@@ -709,7 +647,7 @@ func TestChatsAddMemberCmd_PreservesRoleArguments(t *testing.T) {
 	cmd := &ChatsAddMemberCmd{
 		ChatID: "19:example@thread.v2",
 		UPN:    "alice@contoso.com",
-		Roles:  []string{"owner"},
+		Guest:  true,
 	}
 	if err := cmd.Run(ctx); err != nil {
 		t.Fatalf("Run() error: %v", err)
@@ -719,19 +657,14 @@ func TestChatsAddMemberCmd_PreservesRoleArguments(t *testing.T) {
 	if call.Name != "AddChatMember" {
 		t.Fatalf("expected AddChatMember, got %s", call.Name)
 	}
-	if call.Arguments["chatId"] != cmd.ChatID {
-		t.Errorf("chatId = %v, want %s", call.Arguments["chatId"], cmd.ChatID)
+	want := map[string]any{"chatId": cmd.ChatID, "userId": "alice@contoso.com", "isGuest": true}
+	if len(call.Arguments) != len(want) {
+		t.Fatalf("arguments = %v, want %v", call.Arguments, want)
 	}
-	roles, ok := call.Arguments["roles"].([]any)
-	if !ok || len(roles) != 1 || roles[0] != "owner" {
-		t.Fatalf("roles = %#v, want [owner]", call.Arguments["roles"])
-	}
-	wantBinding := "https://graph.microsoft.com/v1.0/users('alice@contoso.com')"
-	if call.Arguments["userodata_bind"] != wantBinding {
-		t.Errorf("userodata_bind = %v, want %s", call.Arguments["userodata_bind"], wantBinding)
-	}
-	if call.Arguments["odata_type"] != "#microsoft.graph.aadUserConversationMember" {
-		t.Errorf("odata_type = %v", call.Arguments["odata_type"])
+	for k, v := range want {
+		if call.Arguments[k] != v {
+			t.Errorf("%s = %v, want %v", k, call.Arguments[k], v)
+		}
 	}
 }
 

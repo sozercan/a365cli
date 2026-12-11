@@ -27,24 +27,21 @@ type ChatsCmd struct {
 // ChatsListCmd lists recent chats.
 type ChatsListCmd struct {
 	Topic string   `help:"Filter chats by topic (case-insensitive, partial match)" optional:""`
-	UPNs  []string `name:"upn" help:"Filter by member UPN emails" optional:""`
+	UPNs  []string `name:"upn" help:"Filter to chats with any of these members (UPN emails)" optional:""`
+	All   bool     `help:"Scan every chat instead of stopping after about 200" optional:""`
 	Max   int      `help:"Maximum number of results" default:"50"`
 }
 
 func (c *ChatsListCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{}
 	if len(c.UPNs) > 0 {
-		args["userUpns"] = c.UPNs
-	} else if ctx.UserUPN != "" {
-		args["userUpns"] = []string{ctx.UserUPN}
-	} else {
-		args["userUpns"] = []string{}
+		args["memberUpns"] = c.UPNs
 	}
 	if c.Topic != "" {
 		args["topic"] = c.Topic
 	}
-	if c.Max > 0 && c.Max != 50 {
-		args["top"] = c.Max
+	if c.All {
+		args["fetchAllPages"] = true
 	}
 
 	data, err := ctx.CallToolData(teamsEndpoint(), "ListChats", "list chats", args)
@@ -326,17 +323,18 @@ func (c *ChatsListMembersCmd) Run(ctx *commands.Context) error {
 
 // ChatsAddMemberCmd adds a member to a chat.
 type ChatsAddMemberCmd struct {
-	ChatID string   `arg:"" help:"Chat ID"`
-	UPN    string   `arg:"" help:"User UPN (email) to add"`
-	Roles  []string `help:"Roles for the member (owner or guest)" default:"owner"`
+	ChatID string `arg:"" help:"Chat ID"`
+	UPN    string `arg:"" help:"User UPN (email) or ID to add"`
+	Guest  bool   `help:"The user is an in-tenant guest" optional:""`
 }
 
 func (c *ChatsAddMemberCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{
-		"chatId":         c.ChatID,
-		"roles":          c.Roles,
-		"userodata_bind": fmt.Sprintf("https://graph.microsoft.com/v1.0/users('%s')", c.UPN),
-		"odata_type":     "#microsoft.graph.aadUserConversationMember",
+		"chatId": c.ChatID,
+		"userId": c.UPN,
+	}
+	if c.Guest {
+		args["isGuest"] = true
 	}
 	if ctx.DryRun {
 		return ctx.ValidateDryRun(teamsEndpoint(), "AddChatMember",
@@ -345,7 +343,7 @@ func (c *ChatsAddMemberCmd) Run(ctx *commands.Context) error {
 				"action":                 "chats.add-member",
 				"chatId":                 c.ChatID,
 				"memberIdentifierLength": len(c.UPN),
-				"roleCount":              len(c.Roles),
+				"guest":                  c.Guest,
 			},
 			args,
 		)

@@ -5,32 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
 
 func TestSPLCreateCmd_DryRun(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "createList",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"siteId":      map[string]any{"type": "string"},
-					"displayName": map[string]any{"type": "string"},
-					"list": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"template": map[string]any{"type": "string"},
-						},
-						"required": []any{"template"},
-					},
-				},
-				"required": []any{"siteId", "displayName", "list"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "sp-lists", "createList")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -47,32 +26,7 @@ func TestSPLCreateCmd_DryRun(t *testing.T) {
 }
 
 func TestSPLAddColumnCmd_DryRun(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "createListColumn",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"siteId": map[string]any{"type": "string"},
-					"listId": map[string]any{"type": "string"},
-					"name":   map[string]any{"type": "string"},
-					"choice": map[string]any{
-						"type":                 "object",
-						"additionalProperties": false,
-						"properties": map[string]any{
-							"choices": map[string]any{
-								"type":  "array",
-								"items": map[string]any{"type": "string"},
-							},
-						},
-						"required": []any{"choices"},
-					},
-				},
-				"required": []any{"siteId", "listId", "name"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "sp-lists", "createListColumn")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -91,26 +45,7 @@ func TestSPLAddColumnCmd_DryRun(t *testing.T) {
 }
 
 func TestSPLUpdateItemCmd_DryRunValidatesActualFields(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "updateListItem",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"siteId": map[string]any{"type": "string"},
-					"listId": map[string]any{"type": "string"},
-					"itemId": map[string]any{"type": "string"},
-					"fields": map[string]any{
-						"type":          "object",
-						"minProperties": 1,
-					},
-					"ifMatch": map[string]any{"type": "string"},
-				},
-				"required": []any{"siteId", "listId", "itemId", "fields"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "sp-lists", "updateListItem")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 

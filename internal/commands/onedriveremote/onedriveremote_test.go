@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
 
@@ -59,19 +58,7 @@ func TestODRLsCmd_Run(t *testing.T) {
 }
 
 func TestODRMkdirCmd_DryRun(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "createFolderInMyOnedrive",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"folderName": map[string]any{"type": "string"},
-				},
-				"required": []any{"folderName"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "onedrive-remote", "createFolderInMyOnedrive")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -100,20 +87,7 @@ func TestODRMkdirCmd_DryRun(t *testing.T) {
 }
 
 func TestODRWriteCmd_DryRunValidatesMCPArgsAndRedactsContent(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "createSmallTextFileInMyOnedrive",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"filename":    map[string]any{"type": "string"},
-					"contentText": map[string]any{"type": "string"},
-				},
-				"required": []any{"filename", "contentText"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "onedrive-remote", "createSmallTextFileInMyOnedrive")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -149,27 +123,7 @@ func TestODRWriteCmd_DryRunValidatesMCPArgsAndRedactsContent(t *testing.T) {
 }
 
 func TestODRShareCmd_DryRunUsesArrayRoles(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "shareFileOrFolderInMyOnedrive",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"fileOrFolderId": map[string]any{"type": "string"},
-					"recipientEmails": map[string]any{
-						"type":  "array",
-						"items": map[string]any{"type": "string"},
-					},
-					"roles": map[string]any{
-						"type":  "array",
-						"items": map[string]any{"type": "string"},
-					},
-				},
-				"required": []any{"fileOrFolderId", "recipientEmails", "roles"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "onedrive-remote", "shareFileOrFolderInMyOnedrive")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 

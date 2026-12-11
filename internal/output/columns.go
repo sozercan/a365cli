@@ -510,6 +510,9 @@ var APIDiscoverColumns = []Column{
 	{Header: "NAME", Width: 30, Extract: func(row map[string]any) string {
 		return getString(row, "name")
 	}},
+	{Header: "SERVICE", Width: 15, Extract: func(row map[string]any) string {
+		return getString(row, "service")
+	}},
 	{Header: "URL", Width: 60, Extract: func(row map[string]any) string {
 		return getString(row, "url")
 	}},
@@ -528,5 +531,21 @@ var APIToolColumns = []Column{
 	}},
 	{Header: "DESCRIPTION", Width: 60, Extract: func(row map[string]any) string {
 		return truncate(getString(row, "description"), 60)
+	}},
+}
+
+// APICoverageColumns defines columns for snapshot drift.
+var APICoverageColumns = []Column{
+	{Header: "SERVICE", Width: 15, Extract: func(row map[string]any) string {
+		return getString(row, "service")
+	}},
+	{Header: "TOOL", Width: 40, Extract: func(row map[string]any) string {
+		return getString(row, "tool")
+	}},
+	{Header: "CHANGE", Width: 11, Extract: func(row map[string]any) string {
+		return getString(row, "change")
+	}},
+	{Header: "DETAIL", Width: 0, Extract: func(row map[string]any) string {
+		return getString(row, "detail")
 	}},
 }
