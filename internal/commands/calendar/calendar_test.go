@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/commands"
-	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
 
@@ -62,24 +61,7 @@ func TestCalListCmd_Run(t *testing.T) {
 }
 
 func TestCalCreateCmd_DryRunUsesLiveArgs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "CreateEvent",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"subject":         map[string]any{"type": "string"},
-					"startDateTime":   map[string]any{"type": "string"},
-					"endDateTime":     map[string]any{"type": "string"},
-					"attendeeEmails":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"bodyContent":     map[string]any{"type": "string"},
-					"isOnlineMeeting": map[string]any{"type": "boolean"},
-				},
-				"required": []any{"subject", "attendeeEmails", "startDateTime", "endDateTime"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "calendar", "CreateEvent")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -119,23 +101,7 @@ func TestCalCreateCmd_DryRunUsesLiveArgs(t *testing.T) {
 }
 
 func TestCalUpdateCmd_DryRunValidatesActualArgs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "UpdateEvent",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"eventId":       map[string]any{"type": "string"},
-					"subject":       map[string]any{"type": "string"},
-					"startDateTime": map[string]any{"type": "string"},
-					"endDateTime":   map[string]any{"type": "string"},
-					"body":          map[string]any{"type": "string"},
-				},
-				"required": []any{"eventId"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "calendar", "UpdateEvent")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -191,19 +157,7 @@ func TestCalEventIDMutations_DryRunUseActualArgs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			schemas := []mcp.ToolInfo{
-				{
-					Name: tt.toolName,
-					InputSchema: map[string]any{
-						"type":                 "object",
-						"additionalProperties": false,
-						"properties": map[string]any{
-							"eventId": map[string]any{"type": "string"},
-						},
-						"required": []any{"eventId"},
-					},
-				},
-			}
+			schemas := testutil.SnapshotSchemas(t, "calendar", tt.toolName)
 			ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 			ctx.DryRun = true
 
@@ -216,21 +170,7 @@ func TestCalEventIDMutations_DryRunUseActualArgs(t *testing.T) {
 }
 
 func TestCalForwardCmd_DryRunUsesActualArgs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "ForwardEvent",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"eventId":         map[string]any{"type": "string"},
-					"recipientEmails": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"comment":         map[string]any{"type": "string"},
-				},
-				"required": []any{"eventId", "recipientEmails"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "calendar", "ForwardEvent")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -259,26 +199,8 @@ func TestCalForwardCmd_DryRunUsesActualArgs(t *testing.T) {
 }
 
 func TestCalCreateCmd_DryRunUsesEmptyAttendeeArray(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "CreateEvent",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"subject":       map[string]any{"type": "string"},
-					"startDateTime": map[string]any{"type": "string"},
-					"endDateTime":   map[string]any{"type": "string"},
-					"attendeeEmails": map[string]any{
-						"type":  "array",
-						"items": map[string]any{"type": "string"},
-					},
-				},
-				"required": []any{"subject", "attendeeEmails", "startDateTime", "endDateTime"},
-			},
-		},
-	}
-	ctx, _ := testutil.SetupTestServerWithSchemas(t, nil, schemas)
+	schemas := testutil.SnapshotSchemas(t, "calendar", "CreateEvent")
+	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
 	cmd := &CalCreateCmd{
@@ -289,4 +211,5 @@ func TestCalCreateCmd_DryRunUsesEmptyAttendeeArray(t *testing.T) {
 	if err := cmd.Run(ctx); err != nil {
 		t.Fatalf("Run() error: %v", err)
 	}
+	assertCalendarDryRunValid(t, buf.Bytes())
 }

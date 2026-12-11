@@ -19,13 +19,18 @@ type ValidationResult struct {
 // SchemaRegistry compiles and caches JSON Schemas for MCP tools.
 type SchemaRegistry struct {
 	schemas map[string]*jsonschema.Schema
+	known   map[string]bool
 }
 
 // NewSchemaRegistry builds a registry from the tools returned by ListTools.
 // Each tool's InputSchema is compiled into a reusable *jsonschema.Schema.
 func NewSchemaRegistry(tools []ToolInfo) (*SchemaRegistry, error) {
-	reg := &SchemaRegistry{schemas: make(map[string]*jsonschema.Schema, len(tools))}
+	reg := &SchemaRegistry{
+		schemas: make(map[string]*jsonschema.Schema, len(tools)),
+		known:   make(map[string]bool, len(tools)),
+	}
 	for _, t := range tools {
+		reg.known[t.Name] = true
 		if t.InputSchema == nil {
 			continue
 		}
@@ -57,10 +62,14 @@ func NewSchemaRegistry(tools []ToolInfo) (*SchemaRegistry, error) {
 }
 
 // Validate checks args against the compiled schema for the named tool.
-// Returns valid=true if no schema is registered for the tool (permissive).
+// A tool the server does not list is invalid; a listed tool without an input
+// schema is accepted (permissive).
 // Args are normalized via JSON round-trip to convert Go types (e.g., []string)
 // to JSON-compatible types (e.g., []any) before validation.
 func (r *SchemaRegistry) Validate(toolName string, args map[string]any) ValidationResult {
+	if !r.known[toolName] {
+		return ValidationResult{Errors: []string{fmt.Sprintf("tool %q is not listed by the server", toolName)}}
+	}
 	sch, ok := r.schemas[toolName]
 	if !ok {
 		return ValidationResult{Valid: true}

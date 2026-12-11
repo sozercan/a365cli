@@ -34,6 +34,8 @@ type Result struct {
 	IsError bool `json:"isError,omitempty"`
 	// For tools/list responses
 	Tools []ToolInfo `json:"tools,omitempty"`
+	// NextCursor is set on a tools/list page when more tools follow.
+	NextCursor string `json:"nextCursor,omitempty"`
 	// For initialize responses
 	ServerInfo   *ServerInfo `json:"serverInfo,omitempty"`
 	ProtocolVersion string   `json:"protocolVersion,omitempty"`

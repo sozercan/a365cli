@@ -12,22 +12,25 @@ func spEndpoint() string {
 	return config.Endpoint("sharepoint")
 }
 
-// SharePointCmd groups all SharePoint subcommands.
+// SharePointCmd groups all SharePoint subcommands. Files and folders are
+// addressed by document library (drive) ID and item (DriveItem) ID; use
+// find, libs, ls, and search to discover them.
 type SharePointCmd struct {
 	Find   SPFindSiteCmd `cmd:"" help:"Find SharePoint sites"`
 	Libs   SPListLibsCmd `cmd:"" help:"List document libraries in a site"`
 	Ls     SPListCmd     `cmd:"" help:"List folder contents"`
 	Get    SPGetCmd      `cmd:"" help:"Get file/folder metadata"`
-	Cat    SPCatCmd      `cmd:"" help:"Read a text file"`
+	Cat    SPCatCmd      `cmd:"" help:"Read a small file"`
 	Search SPSearchCmd   `cmd:"" help:"Search for files or folders"`
 	Mkdir  SPMkdirCmd    `cmd:"" help:"Create a folder"`
-	Write  SPWriteCmd    `cmd:"" help:"Create a text file"`
-	Upload SPUploadCmd   `cmd:"" help:"Upload a file from URL"`
+	Write  SPWriteCmd    `cmd:"" help:"Create a small text or binary file"`
+	Upload SPUploadCmd   `cmd:"" help:"Copy a file from a SharePoint or OneDrive URL into a library (server-side, async)"`
 	Rm     SPDeleteCmd   `cmd:"" help:"Delete a file or folder"`
 	Mv     SPMoveCmd     `cmd:"" help:"Move a file or folder"`
 	Cp     SPCopyCmd     `cmd:"" help:"Copy a file or folder"`
 	Rename SPRenameCmd   `cmd:"" help:"Rename a file or folder"`
-	Share  SPShareCmd    `cmd:"" help:"Create a sharing link"`
+	Share  SPShareCmd    `cmd:"" help:"Share a file or folder with people"`
+	Labels SPLabelsCmd   `cmd:"" help:"List available sensitivity labels"`
 	Label  SPLabelCmd    `cmd:"" help:"Set sensitivity label on a file"`
 	Status SPStatusCmd   `cmd:"" help:"Check async operation status"`
 }
@@ -36,8 +39,8 @@ type SharePointCmd struct {
 
 // SPFindSiteCmd finds SharePoint sites.
 type SPFindSiteCmd struct {
-	Query   string `help:"Search query to find sites" optional:""`
-	SiteUrl string `help:"Site URL to look up" optional:""`
+	Query  string `help:"Full or partial site name" optional:""`
+	Cursor string `help:"Page cursor (nextPageCursor from a previous response)" optional:""`
 }
 
 func (c *SPFindSiteCmd) Run(ctx *commands.Context) error {
@@ -45,8 +48,8 @@ func (c *SPFindSiteCmd) Run(ctx *commands.Context) error {
 	if c.Query != "" {
 		args["searchQuery"] = c.Query
 	}
-	if c.SiteUrl != "" {
-		args["siteUrl"] = c.SiteUrl
+	if c.Cursor != "" {
+		args["pageCursor"] = c.Cursor
 	}
 
 	data, err := ctx.CallToolData(spEndpoint(), "findSite", "find site", args)
@@ -60,25 +63,25 @@ func (c *SPFindSiteCmd) Run(ctx *commands.Context) error {
 
 // SPListLibsCmd lists document libraries in a site, or gets the default library.
 type SPListLibsCmd struct {
-	SiteID   string `help:"Site ID" optional:""`
-	SitePath string `help:"Site path (e.g. /sites/teamsite)" optional:""`
-	Default  bool   `help:"Get the default document library only" optional:""`
+	SiteID  string `help:"Site ID (from find)" optional:""`
+	Default bool   `help:"Get the default document library only" optional:""`
+	Cursor  string `help:"Page cursor (nextPageCursor from a previous response)" optional:""`
 }
 
 func (c *SPListLibsCmd) Run(ctx *commands.Context) error {
+	if c.Default && c.Cursor != "" {
+		return fmt.Errorf("--cursor cannot be used with --default")
+	}
 	args := map[string]any{}
 	if c.SiteID != "" {
 		args["siteId"] = c.SiteID
 	}
-	if c.SitePath != "" {
-		args["sitePath"] = c.SitePath
-	}
 
-	var toolName string
+	toolName := "listDocumentLibrariesInSite"
 	if c.Default {
 		toolName = "getDefaultDocumentLibraryInSite"
-	} else {
-		toolName = "listDocumentLibrariesInSite"
+	} else if c.Cursor != "" {
+		args["pageCursor"] = c.Cursor
 	}
 
 	data, err := ctx.CallToolData(spEndpoint(), toolName, "list libraries", args)
@@ -92,20 +95,20 @@ func (c *SPListLibsCmd) Run(ctx *commands.Context) error {
 
 // SPListCmd lists folder contents.
 type SPListCmd struct {
-	DriveID    string `arg:"" help:"Drive ID"`
-	FolderPath string `help:"Folder path (e.g. /Documents/Reports)" optional:""`
-	FolderID   string `help:"Folder ID (alternative to path)" optional:""`
+	LibraryID string `arg:"" help:"Document library (drive) ID"`
+	FolderID  string `help:"Folder ID (default: library root)" optional:""`
+	Cursor    string `help:"Page cursor (nextPageCursor from a previous response)" optional:""`
 }
 
 func (c *SPListCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{
-		"driveId": c.DriveID,
-	}
-	if c.FolderPath != "" {
-		args["folderPath"] = c.FolderPath
+		"documentLibraryId": c.LibraryID,
 	}
 	if c.FolderID != "" {
-		args["folderId"] = c.FolderID
+		args["parentFolderId"] = c.FolderID
+	}
+	if c.Cursor != "" {
+		args["pageCursor"] = c.Cursor
 	}
 
 	data, err := ctx.CallToolData(spEndpoint(), "getFolderChildren", "list folder", args)
@@ -117,67 +120,58 @@ func (c *SPListCmd) Run(ctx *commands.Context) error {
 
 // --- getFileOrFolderMetadata / getFileOrFolderMetadataByUrl ---
 
-// SPGetCmd gets file or folder metadata.
+// SPGetCmd gets file or folder metadata by IDs or by URL.
 type SPGetCmd struct {
-	DriveID  string `help:"Drive ID (required unless --url is used)" optional:""`
-	ItemPath string `help:"Item path" optional:""`
-	ItemID   string `help:"Item ID (alternative to path)" optional:""`
-	URL      string `help:"SharePoint URL to look up metadata by URL" optional:""`
+	LibraryID string `arg:"" optional:"" help:"Document library (drive) ID"`
+	ItemID    string `arg:"" optional:"" help:"File or folder (DriveItem) ID"`
+	URL       string `help:"File or folder URL (instead of IDs)" optional:""`
 }
 
 func (c *SPGetCmd) Run(ctx *commands.Context) error {
-	var toolName string
-	args := map[string]any{}
-
 	if c.URL != "" {
-		toolName = "getFileOrFolderMetadataByUrl"
-		args["sharePointUrl"] = c.URL
-	} else {
-		toolName = "getFileOrFolderMetadata"
-		if c.DriveID != "" {
-			args["driveId"] = c.DriveID
+		if c.LibraryID != "" || c.ItemID != "" {
+			return fmt.Errorf("pass either --url or <library-id> <item-id>, not both")
 		}
-		if c.ItemPath != "" {
-			args["itemPath"] = c.ItemPath
+		data, err := ctx.CallToolData(spEndpoint(), "getFileOrFolderMetadataByUrl", "get metadata", map[string]any{
+			"fileOrFolderUrl": c.URL,
+		})
+		if err != nil {
+			return err
 		}
-		if c.ItemID != "" {
-			args["itemId"] = c.ItemID
-		}
+		return ctx.Output.PrintItem(data)
 	}
 
-	data, err := ctx.CallToolData(spEndpoint(), toolName, "get metadata", args)
+	if c.LibraryID == "" || c.ItemID == "" {
+		return fmt.Errorf("pass <library-id> <item-id>, or --url")
+	}
+	data, err := ctx.CallToolData(spEndpoint(), "getFileOrFolderMetadata", "get metadata", map[string]any{
+		"documentLibraryId": c.LibraryID,
+		"fileOrFolderId":    c.ItemID,
+	})
 	if err != nil {
 		return err
 	}
 	return ctx.Output.PrintItem(data)
 }
 
-// --- readSmallTextFile ---
+// --- readSmallTextFile / readSmallBinaryFile ---
 
-// SPCatCmd reads a small text file from SharePoint.
+// SPCatCmd reads a small file from SharePoint.
 type SPCatCmd struct {
-	DriveID  string `arg:"" help:"Drive ID"`
-	FilePath string `help:"File path" optional:""`
-	FileID   string `help:"File ID (alternative to path)" optional:""`
-	Binary   bool   `help:"Read as binary (base64 output)" optional:""`
+	LibraryID string `arg:"" help:"Document library (drive) ID"`
+	FileID    string `arg:"" help:"File (DriveItem) ID"`
+	Binary    bool   `help:"Read as binary (base64 output)" optional:""`
 }
 
 func (c *SPCatCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{
-		"driveId": c.DriveID,
-	}
-	if c.FilePath != "" {
-		args["filePath"] = c.FilePath
-	}
-	if c.FileID != "" {
-		args["fileId"] = c.FileID
+		"documentLibraryId": c.LibraryID,
+		"fileId":            c.FileID,
 	}
 
-	var toolName string
+	toolName := "readSmallTextFile"
 	if c.Binary {
 		toolName = "readSmallBinaryFile"
-	} else {
-		toolName = "readSmallTextFile"
 	}
 
 	data, err := ctx.CallToolData(spEndpoint(), toolName, "read file", args)
@@ -189,22 +183,22 @@ func (c *SPCatCmd) Run(ctx *commands.Context) error {
 
 // --- findFileOrFolder ---
 
-// SPSearchCmd searches for files or folders.
+// SPSearchCmd searches for files or folders by name.
 type SPSearchCmd struct {
-	Query   string `arg:"" help:"Search query"`
-	DriveID string `help:"Limit search to a specific drive" optional:""`
-	SiteID  string `help:"Limit search to a specific site" optional:""`
+	Query     string `arg:"" help:"Full or partial file or folder name"`
+	LibraryID string `help:"Limit search to a document library (drive) ID" optional:""`
+	Cursor    string `help:"Page cursor (nextPageCursor from a previous response)" optional:""`
 }
 
 func (c *SPSearchCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{
 		"searchQuery": c.Query,
 	}
-	if c.DriveID != "" {
-		args["driveId"] = c.DriveID
+	if c.LibraryID != "" {
+		args["documentLibraryId"] = c.LibraryID
 	}
-	if c.SiteID != "" {
-		args["siteId"] = c.SiteID
+	if c.Cursor != "" {
+		args["pageCursor"] = c.Cursor
 	}
 
 	data, err := ctx.CallToolData(spEndpoint(), "findFileOrFolder", "search", args)
@@ -218,24 +212,26 @@ func (c *SPSearchCmd) Run(ctx *commands.Context) error {
 
 // SPMkdirCmd creates a folder in SharePoint.
 type SPMkdirCmd struct {
-	DriveID    string `arg:"" help:"Drive ID"`
-	ParentPath string `arg:"" help:"Parent folder path"`
+	LibraryID  string `arg:"" help:"Document library (drive) ID"`
 	FolderName string `arg:"" help:"Name for the new folder"`
+	ParentID   string `help:"Parent folder ID (default: library root)" optional:""`
 }
 
 func (c *SPMkdirCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{
-		"driveId":    c.DriveID,
-		"parentPath": c.ParentPath,
-		"folderName": c.FolderName,
+		"documentLibraryId": c.LibraryID,
+		"folderName":        c.FolderName,
+	}
+	if c.ParentID != "" {
+		args["parentFolderId"] = c.ParentID
 	}
 	if ctx.DryRun {
 		return ctx.ValidateDryRun(spEndpoint(), "createFolder",
-			fmt.Sprintf("create folder %q in %s", c.FolderName, c.ParentPath),
+			fmt.Sprintf("create folder %q in library %s", c.FolderName, c.LibraryID),
 			map[string]any{
 				"action":     "sharepoint.mkdir",
-				"driveId":    c.DriveID,
-				"parentPath": c.ParentPath,
+				"libraryId":  c.LibraryID,
+				"parentId":   c.ParentID,
 				"folderName": c.FolderName,
 			},
 			args,
@@ -253,43 +249,65 @@ func (c *SPMkdirCmd) Run(ctx *commands.Context) error {
 
 // SPWriteCmd creates a text or binary file in SharePoint.
 type SPWriteCmd struct {
-	DriveID       string `arg:"" help:"Drive ID"`
-	FolderPath    string `arg:"" help:"Destination folder path"`
-	FileName      string `arg:"" help:"File name to create"`
+	LibraryID     string `arg:"" help:"Document library (drive) ID"`
+	FileName      string `arg:"" help:"File name to create, including extension"`
+	ParentID      string `help:"Parent folder ID (default: library root)" optional:""`
 	Content       string `help:"Text content for the file" optional:""`
-	ContentBase64 string `help:"Base64-encoded content (for binary files)" optional:""`
+	File          string `help:"Local file to upload as binary content (under 5 MB)" optional:"" type:"path"`
+	ContentBase64 string `name:"content-base64" help:"Base64-encoded content (for binary files)" optional:""`
 }
 
+// maxSPBinaryBytes is the server's "less than 5 MB" limit for
+// createSmallBinaryFile.
+const maxSPBinaryBytes = 5<<20 - 1
+
 func (c *SPWriteCmd) Run(ctx *commands.Context) error {
-	if c.Content != "" && c.ContentBase64 != "" {
-		return fmt.Errorf("--content and --content-base64 are mutually exclusive")
+	sources := 0
+	for _, set := range []bool{c.Content != "", c.File != "", c.ContentBase64 != ""} {
+		if set {
+			sources++
+		}
+	}
+	if sources > 1 {
+		return fmt.Errorf("--content, --file, and --content-base64 are mutually exclusive")
+	}
+	encoded := c.ContentBase64
+	if c.File != "" {
+		var err error
+		if encoded, err = commands.ReadFileBase64(c.File, maxSPBinaryBytes); err != nil {
+			return err
+		}
 	}
 
 	toolName := "createSmallTextFile"
 	contentKind := "text"
 	args := map[string]any{
-		"driveId":    c.DriveID,
-		"folderPath": c.FolderPath,
-		"fileName":   c.FileName,
+		"documentLibraryId": c.LibraryID,
+		"filename":          c.FileName,
 	}
-	if c.ContentBase64 != "" {
+	if c.ParentID != "" {
+		args["parentfolderId"] = c.ParentID
+	}
+	// Binary mode follows the chosen flag, not the encoded length, so an
+	// empty local file is still created as a binary upload.
+	if c.File != "" || c.ContentBase64 != "" {
 		toolName = "createSmallBinaryFile"
 		contentKind = "binary"
-		args["contentBase64"] = c.ContentBase64
+		args["base64Content"] = encoded
 	} else {
-		args["content"] = c.Content
+		args["contentText"] = c.Content
 	}
 
 	if ctx.DryRun {
 		return ctx.ValidateDryRun(spEndpoint(), toolName,
-			fmt.Sprintf("create file %q in %s", c.FileName, c.FolderPath),
+			fmt.Sprintf("create file %q in library %s", c.FileName, c.LibraryID),
 			map[string]any{
 				"action":        "sharepoint.write",
-				"driveId":       c.DriveID,
-				"folderPath":    c.FolderPath,
+				"libraryId":     c.LibraryID,
+				"parentId":      c.ParentID,
 				"fileName":      c.FileName,
 				"contentKind":   contentKind,
-				"contentLength": len(c.Content) + len(c.ContentBase64),
+				"contentLength": len(c.Content) + len(encoded),
 			},
 			args,
 		)
@@ -304,30 +322,34 @@ func (c *SPWriteCmd) Run(ctx *commands.Context) error {
 
 // --- uploadFileFromUrl ---
 
-// SPUploadCmd uploads a file from a URL to SharePoint.
+// SPUploadCmd copies a file from a SharePoint or OneDrive URL into a library.
 type SPUploadCmd struct {
-	SourceURL             string `arg:"" help:"Source URL to download from"`
-	DestinationDriveID    string `arg:"" help:"Destination drive ID"`
-	DestinationFolderPath string `arg:"" help:"Destination folder path"`
-	FileName              string `arg:"" help:"File name for the uploaded file"`
+	SourceURL string `arg:"" help:"SharePoint or OneDrive URL of the source file"`
+	LibraryID string `arg:"" help:"Destination document library (drive) ID"`
+	FolderID  string `help:"Destination folder ID (default: library root)" optional:""`
+	FileName  string `help:"New file name (default: the source file name)" optional:""`
 }
 
 func (c *SPUploadCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{
-		"sourceUrl":             c.SourceURL,
-		"destinationDriveId":    c.DestinationDriveID,
-		"destinationFolderPath": c.DestinationFolderPath,
-		"fileName":              c.FileName,
+		"sourceUrl":                    c.SourceURL,
+		"destinationDocumentLibraryId": c.LibraryID,
+	}
+	if c.FolderID != "" {
+		args["destinationFolderId"] = c.FolderID
+	}
+	if c.FileName != "" {
+		args["filename"] = c.FileName
 	}
 	if ctx.DryRun {
 		return ctx.ValidateDryRun(spEndpoint(), "uploadFileFromUrl",
-			fmt.Sprintf("upload %q to %s", c.FileName, c.DestinationFolderPath),
+			fmt.Sprintf("upload file to library %s", c.LibraryID),
 			map[string]any{
-				"action":                "sharepoint.upload",
-				"sourceUrlLength":       len(c.SourceURL),
-				"destinationDriveId":    c.DestinationDriveID,
-				"destinationFolderPath": c.DestinationFolderPath,
-				"fileName":              c.FileName,
+				"action":          "sharepoint.upload",
+				"sourceUrlLength": len(c.SourceURL),
+				"libraryId":       c.LibraryID,
+				"folderId":        c.FolderID,
+				"fileName":        c.FileName,
 			},
 			args,
 		)
@@ -337,45 +359,40 @@ func (c *SPUploadCmd) Run(ctx *commands.Context) error {
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("File uploaded", data)
+	return ctx.Output.PrintMutationResult("Upload started", data)
 }
 
 // --- deleteFileOrFolder ---
 
 // SPDeleteCmd deletes a file or folder from SharePoint.
 type SPDeleteCmd struct {
-	DriveID  string `arg:"" help:"Drive ID"`
-	ItemPath string `help:"Item path to delete" optional:""`
-	ItemID   string `help:"Item ID to delete (alternative to path)" optional:""`
+	LibraryID string `arg:"" help:"Document library (drive) ID"`
+	ItemID    string `arg:"" help:"File or folder (DriveItem) ID"`
+	ETag      string `name:"etag" help:"Only delete if the item still has this ETag (from get)" optional:""`
 }
 
 func (c *SPDeleteCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{"driveId": c.DriveID}
-	if c.ItemPath != "" {
-		args["itemPath"] = c.ItemPath
+	args := map[string]any{
+		"documentLibraryId": c.LibraryID,
+		"fileOrFolderId":    c.ItemID,
 	}
-	if c.ItemID != "" {
-		args["itemId"] = c.ItemID
+	if c.ETag != "" {
+		args["etag"] = c.ETag
 	}
-	target := c.ItemPath
-	if target == "" {
-		target = c.ItemID
-	}
+	action := fmt.Sprintf("delete item %s from library %s", c.ItemID, c.LibraryID)
 
 	if ctx.DryRun {
-		return ctx.ValidateDryRun(spEndpoint(), "deleteFileOrFolder",
-			fmt.Sprintf("delete %s from drive %s", target, c.DriveID),
+		return ctx.ValidateDryRun(spEndpoint(), "deleteFileOrFolder", action,
 			map[string]any{
-				"action":   "sharepoint.rm",
-				"driveId":  c.DriveID,
-				"itemPath": c.ItemPath,
-				"itemId":   c.ItemID,
+				"action":    "sharepoint.rm",
+				"libraryId": c.LibraryID,
+				"itemId":    c.ItemID,
 			},
 			args,
 		)
 	}
 
-	if err := ctx.Confirm(fmt.Sprintf("delete %s from drive %s", target, c.DriveID)); err != nil {
+	if err := ctx.Confirm(action); err != nil {
 		return err
 	}
 
@@ -386,33 +403,52 @@ func (c *SPDeleteCmd) Run(ctx *commands.Context) error {
 	return ctx.Output.PrintMutation("Deleted", data)
 }
 
-// --- moveFileOrFolder ---
+// --- moveFileOrFolder / copyFileOrFolder ---
+
+// SPTransferArgs are shared by mv and cp.
+type SPTransferArgs struct {
+	SourceLibraryID string `arg:"" help:"Source document library (drive) ID"`
+	ItemID          string `arg:"" help:"File or folder (DriveItem) ID"`
+	DestLibraryID   string `arg:"" help:"Destination document library (drive) ID"`
+	DestFolderID    string `arg:"" help:"Destination folder ID"`
+	NewName         string `help:"New name for the item (default: keep the name)" optional:""`
+}
+
+func transferArgs(a SPTransferArgs) map[string]any {
+	args := map[string]any{
+		"sourcedoclibid": a.SourceLibraryID,
+		"sourcefileid":   a.ItemID,
+		"destdoclibid":   a.DestLibraryID,
+		"destfolderid":   a.DestFolderID,
+	}
+	if a.NewName != "" {
+		args["newfilename"] = a.NewName
+	}
+	return args
+}
+
+func transferDisplay(a SPTransferArgs, action string) map[string]any {
+	return map[string]any{
+		"action":          action,
+		"sourceLibraryId": a.SourceLibraryID,
+		"itemId":          a.ItemID,
+		"destLibraryId":   a.DestLibraryID,
+		"destFolderId":    a.DestFolderID,
+		"newName":         a.NewName,
+	}
+}
 
 // SPMoveCmd moves a file or folder within SharePoint.
 type SPMoveCmd struct {
-	SourceDriveID         string `arg:"" help:"Source drive ID"`
-	SourceItemPath        string `arg:"" help:"Source item path"`
-	DestinationDriveID    string `arg:"" help:"Destination drive ID"`
-	DestinationFolderPath string `arg:"" help:"Destination folder path"`
+	SPTransferArgs `embed:""`
 }
 
 func (c *SPMoveCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
-		"sourceDriveId":         c.SourceDriveID,
-		"sourceItemPath":        c.SourceItemPath,
-		"destinationDriveId":    c.DestinationDriveID,
-		"destinationFolderPath": c.DestinationFolderPath,
-	}
+	args := transferArgs(c.SPTransferArgs)
 	if ctx.DryRun {
 		return ctx.ValidateDryRun(spEndpoint(), "moveFileOrFolder",
-			fmt.Sprintf("move %s to %s", c.SourceItemPath, c.DestinationFolderPath),
-			map[string]any{
-				"action":                "sharepoint.mv",
-				"sourceDriveId":         c.SourceDriveID,
-				"sourceItemPath":        c.SourceItemPath,
-				"destinationDriveId":    c.DestinationDriveID,
-				"destinationFolderPath": c.DestinationFolderPath,
-			},
+			fmt.Sprintf("move item %s to folder %s", c.ItemID, c.DestFolderID),
+			transferDisplay(c.SPTransferArgs, "sharepoint.mv"),
 			args,
 		)
 	}
@@ -424,33 +460,18 @@ func (c *SPMoveCmd) Run(ctx *commands.Context) error {
 	return ctx.Output.PrintMutation("Moved", data)
 }
 
-// --- copyFileOrFolder ---
-
-// SPCopyCmd copies a file or folder within SharePoint.
+// SPCopyCmd copies a file or folder within SharePoint. The copy runs
+// asynchronously; pass the returned operation token to status.
 type SPCopyCmd struct {
-	SourceDriveID         string `arg:"" help:"Source drive ID"`
-	SourceItemPath        string `arg:"" help:"Source item path"`
-	DestinationDriveID    string `arg:"" help:"Destination drive ID"`
-	DestinationFolderPath string `arg:"" help:"Destination folder path"`
+	SPTransferArgs `embed:""`
 }
 
 func (c *SPCopyCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
-		"sourceDriveId":         c.SourceDriveID,
-		"sourceItemPath":        c.SourceItemPath,
-		"destinationDriveId":    c.DestinationDriveID,
-		"destinationFolderPath": c.DestinationFolderPath,
-	}
+	args := transferArgs(c.SPTransferArgs)
 	if ctx.DryRun {
 		return ctx.ValidateDryRun(spEndpoint(), "copyFileOrFolder",
-			fmt.Sprintf("copy %s to %s", c.SourceItemPath, c.DestinationFolderPath),
-			map[string]any{
-				"action":                "sharepoint.cp",
-				"sourceDriveId":         c.SourceDriveID,
-				"sourceItemPath":        c.SourceItemPath,
-				"destinationDriveId":    c.DestinationDriveID,
-				"destinationFolderPath": c.DestinationFolderPath,
-			},
+			fmt.Sprintf("copy item %s to folder %s", c.ItemID, c.DestFolderID),
+			transferDisplay(c.SPTransferArgs, "sharepoint.cp"),
 			args,
 		)
 	}
@@ -459,32 +480,36 @@ func (c *SPCopyCmd) Run(ctx *commands.Context) error {
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Copied", data)
+	return ctx.Output.PrintMutationResult("Copy started", data)
 }
 
 // --- renameFileOrFolder ---
 
 // SPRenameCmd renames a file or folder.
 type SPRenameCmd struct {
-	DriveID  string `arg:"" help:"Drive ID"`
-	ItemPath string `arg:"" help:"Item path to rename"`
-	NewName  string `arg:"" help:"New name for the item"`
+	LibraryID string `arg:"" help:"Document library (drive) ID"`
+	ItemID    string `arg:"" help:"File or folder (DriveItem) ID"`
+	NewName   string `arg:"" help:"New name for the item"`
+	ETag      string `name:"etag" help:"Only rename if the item still has this ETag (from get)" optional:""`
 }
 
 func (c *SPRenameCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{
-		"driveId":  c.DriveID,
-		"itemPath": c.ItemPath,
-		"newName":  c.NewName,
+		"documentLibraryId":   c.LibraryID,
+		"fileOrFolderId":      c.ItemID,
+		"newFileOrFolderName": c.NewName,
+	}
+	if c.ETag != "" {
+		args["etag"] = c.ETag
 	}
 	if ctx.DryRun {
 		return ctx.ValidateDryRun(spEndpoint(), "renameFileOrFolder",
-			fmt.Sprintf("rename %s to %q", c.ItemPath, c.NewName),
+			fmt.Sprintf("rename item %s to %q", c.ItemID, c.NewName),
 			map[string]any{
-				"action":   "sharepoint.rename",
-				"driveId":  c.DriveID,
-				"itemPath": c.ItemPath,
-				"newName":  c.NewName,
+				"action":    "sharepoint.rename",
+				"libraryId": c.LibraryID,
+				"itemId":    c.ItemID,
+				"newName":   c.NewName,
 			},
 			args,
 		)
@@ -499,30 +524,39 @@ func (c *SPRenameCmd) Run(ctx *commands.Context) error {
 
 // --- shareFileOrFolder ---
 
-// SPShareCmd creates a sharing link for a file or folder.
+// SPShareCmd invites people to a file or folder.
 type SPShareCmd struct {
-	DriveID  string `arg:"" help:"Drive ID"`
-	ItemPath string `arg:"" help:"Item path to share"`
-	Type     string `arg:"" help:"Link type: view or edit" enum:"view,edit"`
-	Scope    string `arg:"" help:"Link scope: anonymous, organization, or users" enum:"anonymous,organization,users"`
+	LibraryID string   `arg:"" help:"Document library (drive) ID"`
+	ItemID    string   `arg:"" help:"File or folder (DriveItem) ID"`
+	To        []string `help:"Recipient email (repeatable)" required:""`
+	Role      string   `help:"Access to grant: read or write" enum:"read,write" default:"read"`
+	Message   string   `help:"Message to include in the invitation" optional:""`
+	NoNotify  bool     `help:"Grant access without sending an invitation email" optional:""`
 }
 
 func (c *SPShareCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{
-		"driveId":  c.DriveID,
-		"itemPath": c.ItemPath,
-		"type":     c.Type,
-		"scope":    c.Scope,
+		"documentLibraryId": c.LibraryID,
+		"fileOrFolderId":    c.ItemID,
+		"recipientEmails":   c.To,
+		"roles":             []string{c.Role},
+	}
+	if c.Message != "" {
+		args["message"] = c.Message
+	}
+	if c.NoNotify {
+		args["sendInvitation"] = false
 	}
 	if ctx.DryRun {
 		return ctx.ValidateDryRun(spEndpoint(), "shareFileOrFolder",
-			fmt.Sprintf("create %s/%s sharing link for %s", c.Type, c.Scope, c.ItemPath),
+			fmt.Sprintf("grant %s access on item %s to %d recipient(s)", c.Role, c.ItemID, len(c.To)),
 			map[string]any{
-				"action":   "sharepoint.share",
-				"driveId":  c.DriveID,
-				"itemPath": c.ItemPath,
-				"type":     c.Type,
-				"scope":    c.Scope,
+				"action":     "sharepoint.share",
+				"libraryId":  c.LibraryID,
+				"itemId":     c.ItemID,
+				"recipients": len(c.To),
+				"role":       c.Role,
+				"notify":     !c.NoNotify,
 			},
 			args,
 		)
@@ -532,32 +566,49 @@ func (c *SPShareCmd) Run(ctx *commands.Context) error {
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Sharing link created", data)
+	return ctx.Output.PrintMutation("Shared", data)
+}
+
+// --- getSensitivityLabels ---
+
+// SPLabelsCmd lists the sensitivity labels available to the user.
+type SPLabelsCmd struct{}
+
+func (c *SPLabelsCmd) Run(ctx *commands.Context) error {
+	data, err := ctx.CallToolData(spEndpoint(), "getSensitivityLabels", "get sensitivity labels", map[string]any{})
+	if err != nil {
+		return err
+	}
+	return ctx.Output.PrintItem(data)
 }
 
 // --- setSensitivityLabelOnFile ---
 
 // SPLabelCmd sets a sensitivity label on a file.
 type SPLabelCmd struct {
-	DriveID string `arg:"" help:"Drive ID"`
-	ItemID  string `arg:"" help:"Item ID of the file"`
-	LabelID string `arg:"" help:"Sensitivity label ID to apply"`
+	LibraryID     string `arg:"" help:"Document library (drive) ID"`
+	FileID        string `arg:"" help:"File (DriveItem) ID"`
+	LabelID       string `arg:"" help:"Sensitivity label ID (from labels)"`
+	Justification string `help:"Justification, required when downgrading a label" optional:""`
 }
 
 func (c *SPLabelCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{
-		"driveId": c.DriveID,
-		"itemId":  c.ItemID,
-		"labelId": c.LabelID,
+		"documentLibraryId":  c.LibraryID,
+		"fileId":             c.FileID,
+		"sensitivityLabelId": c.LabelID,
+	}
+	if c.Justification != "" {
+		args["justificationText"] = c.Justification
 	}
 	if ctx.DryRun {
 		return ctx.ValidateDryRun(spEndpoint(), "setSensitivityLabelOnFile",
-			fmt.Sprintf("set sensitivity label %s on item %s", c.LabelID, c.ItemID),
+			fmt.Sprintf("set sensitivity label %s on file %s", c.LabelID, c.FileID),
 			map[string]any{
-				"action":  "sharepoint.label",
-				"driveId": c.DriveID,
-				"itemId":  c.ItemID,
-				"labelId": c.LabelID,
+				"action":    "sharepoint.label",
+				"libraryId": c.LibraryID,
+				"fileId":    c.FileID,
+				"labelId":   c.LabelID,
 			},
 			args,
 		)
@@ -574,12 +625,12 @@ func (c *SPLabelCmd) Run(ctx *commands.Context) error {
 
 // SPStatusCmd checks the status of an async operation.
 type SPStatusCmd struct {
-	OperationURL string `arg:"" help:"Operation URL returned by an async operation"`
+	OperationToken string `arg:"" help:"Operation token returned by an async operation such as cp"`
 }
 
 func (c *SPStatusCmd) Run(ctx *commands.Context) error {
 	data, err := ctx.CallToolData(spEndpoint(), "checkOperationStatus", "check status", map[string]any{
-		"operationUrl": c.OperationURL,
+		"operationToken": c.OperationToken,
 	})
 	if err != nil {
 		return err

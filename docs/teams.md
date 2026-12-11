@@ -31,7 +31,7 @@ Manage Microsoft Teams — teams, channels, chats, and message search from the c
 
 | Command | Description | Key Arguments |
 |---------|-------------|---------------|
-| `teams chats list` | List recent chats | `--topic` `--upn` `--max` |
+| `teams chats list` | List recent chats | `--topic` `--upn` `--all` `--max` |
 | `teams chats get` | Get a chat by ID | `<chat-id>` |
 | `teams chats create` | Create or get a chat | `<type>` `<members...>` `--topic` |
 | `teams chats delete` | Delete a chat | `<chat-id>` |
@@ -43,7 +43,7 @@ Manage Microsoft Teams — teams, channels, chats, and message search from the c
 | `teams chats update-message` | Update a chat message | `<chat-id>` `<message-id>` `<content>` |
 | `teams chats delete-message` | Delete a chat message | `<chat-id>` `<message-id>` |
 | `teams chats members` | List members of a chat | `<chat-id>` |
-| `teams chats add-member` | Add a member to a chat | `<chat-id>` `<upn>` `--roles` |
+| `teams chats add-member` | Add a member to a chat | `<chat-id>` `<upn>` `--guest` |
 
 ### Search
 

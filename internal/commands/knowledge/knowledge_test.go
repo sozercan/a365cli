@@ -5,29 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
 
 func TestKnowledgeConfigureCmd_DryRunValidatesActualArgs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "configure_federated_knowledge",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"consumerId":      map[string]any{"type": "string"},
-					"knowledgeConfig": map[string]any{"type": "string"},
-					"sourceType":      map[string]any{"type": "string"},
-					"displayName":     map[string]any{"type": "string"},
-					"description":     map[string]any{"type": "string"},
-					"hints":           map[string]any{"type": "string"},
-				},
-				"required":             []any{"consumerId", "knowledgeConfig", "sourceType", "displayName", "description"},
-				"additionalProperties": false,
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "knowledge", "configure_federated_knowledge")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -55,20 +37,7 @@ func TestKnowledgeConfigureCmd_DryRunValidatesActualArgs(t *testing.T) {
 }
 
 func TestKnowledgeIngestCmd_DryRunValidatesActualArgs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "ingest_federated_knowledge",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"consumerId":            map[string]any{"type": "string"},
-					"searchConfigurationId": map[string]any{"type": "string"},
-				},
-				"required":             []any{"consumerId", "searchConfigurationId"},
-				"additionalProperties": false,
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "knowledge", "ingest_federated_knowledge")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -84,20 +53,7 @@ func TestKnowledgeIngestCmd_DryRunValidatesActualArgs(t *testing.T) {
 }
 
 func TestKnowledgeDeleteCmd_DryRunValidatesActualArgs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "delete_federated_knowledge",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"consumerId":            map[string]any{"type": "string"},
-					"searchConfigurationId": map[string]any{"type": "string"},
-				},
-				"required":             []any{"searchConfigurationId", "consumerId"},
-				"additionalProperties": false,
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "knowledge", "delete_federated_knowledge")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 

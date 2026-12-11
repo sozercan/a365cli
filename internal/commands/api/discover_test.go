@@ -48,3 +48,26 @@ func TestDiscoverURL(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoverRowsHidesCustomServersAndMarksConfigured(t *testing.T) {
+	servers := []map[string]any{
+		{"mcpServerName": "OOB_0001", "scope": "McpServers.DataverseCustom.All"},
+		{"mcpServerName": "mcp_MailTools", "url": "https://example.com/mail", "audience": "aud"},
+		{"mcpServerName": "mcp_JiraServer", "scope": "Jira"},
+	}
+
+	rows := discoverRows(servers, false)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2 (OOB_ hidden): %v", len(rows), rows)
+	}
+	if rows[0]["name"] != "mcp_JiraServer" || rows[0]["service"] != "" {
+		t.Errorf("unconfigured server row = %v", rows[0])
+	}
+	if rows[1]["name"] != "mcp_MailTools" || rows[1]["service"] != "mail" {
+		t.Errorf("configured server row = %v", rows[1])
+	}
+
+	if all := discoverRows(servers, true); len(all) != 3 {
+		t.Errorf("--all rows = %d, want 3", len(all))
+	}
+}

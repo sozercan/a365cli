@@ -153,7 +153,29 @@ func Endpoint(service string) string {
 	if !ok {
 		return ""
 	}
+	return ServerEndpoint(server)
+}
 
+// ResolveServer maps a configured service alias, or a raw gateway server name
+// such as "mcp_JiraServer" or a tenant's "OOB_<guid>" custom server (as listed
+// by api discover --all), to its server name. It returns "" for anything else.
+func ResolveServer(nameOrService string) string {
+	if server, ok := Servers[nameOrService]; ok {
+		return server
+	}
+	if !strings.HasPrefix(nameOrService, "mcp_") && !strings.HasPrefix(nameOrService, "OOB_") {
+		return ""
+	}
+	for _, r := range nameOrService {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '-' {
+			return ""
+		}
+	}
+	return nameOrService
+}
+
+// ServerEndpoint returns the MCP endpoint for a gateway server name.
+func ServerEndpoint(server string) string {
 	// Explicit endpoint overrides retain their historical base-URL behavior for
 	// local mocks and private gateways.
 	if os.Getenv("A365_ENDPOINT") != "" {

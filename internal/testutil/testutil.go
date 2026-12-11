@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/commands"
@@ -129,4 +131,43 @@ func MustJSON(v any) string {
 		panic(err)
 	}
 	return string(b)
+}
+
+// SnapshotSchemas returns the named tools' schemas for service from the
+// checked-in live snapshot (testdata/mcp-tools.json), so dry-run tests
+// validate against what the server actually publishes. Each schema is made
+// strict (additionalProperties: false at the top level) because commands must
+// never send arguments a tool does not declare; many published schemas allow
+// extras, which would otherwise hide misspelled argument names.
+func SnapshotSchemas(t *testing.T, service string, tools ...string) []mcp.ToolInfo {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate testutil source")
+	}
+	snap, err := mcp.LoadSnapshot(filepath.Join(filepath.Dir(file), "..", "..", "testdata", "mcp-tools.json"))
+	if err != nil {
+		t.Fatalf("load snapshot: %v", err)
+	}
+	byName := map[string]mcp.ToolInfo{}
+	for _, tool := range snap[service].Tools {
+		byName[tool.Name] = tool
+	}
+	out := make([]mcp.ToolInfo, 0, len(tools))
+	for _, name := range tools {
+		tool, ok := byName[name]
+		if !ok {
+			t.Fatalf("snapshot has no tool %s/%s", service, name)
+		}
+		if schema, ok := tool.InputSchema.(map[string]any); ok {
+			strict := make(map[string]any, len(schema)+1)
+			for k, v := range schema {
+				strict[k] = v
+			}
+			strict["additionalProperties"] = false
+			tool.InputSchema = strict
+		}
+		out = append(out, tool)
+	}
+	return out
 }

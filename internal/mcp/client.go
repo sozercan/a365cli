@@ -178,45 +178,77 @@ func (c *Client) doInitialize(ctx context.Context) error {
 // If the request fails with a session-related error, the cached session is
 // cleared and the client re-initializes before retrying the call once.
 func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (*JSONRPCResponse, error) {
-	resp, err := c.callToolOnce(ctx, name, args)
-	if isSessionError(resp, err) {
-		c.logf("--- MCP session invalid, re-initializing for %s", endpointForLog(c.endpoint))
-		c.sessionID = ""
-		ClearSession(c.endpoint)
-		if initErr := c.doInitialize(ctx); initErr != nil {
-			return nil, initErr
-		}
-		if c.sessionID != "" {
-			SaveSession(c.endpoint, c.sessionID)
-		}
-		return c.callToolOnce(ctx, name, args)
-	}
-	return resp, err
+	return c.withSessionRetry(ctx, func() (*JSONRPCResponse, error) {
+		return c.doRequest(ctx, JSONRPCRequest{
+			JSONRPC: "2.0",
+			ID:      c.nextRequestID(),
+			Method:  "tools/call",
+			Params: ToolCallParams{
+				Name:      name,
+				Arguments: args,
+			},
+		})
+	})
 }
 
-func (c *Client) callToolOnce(ctx context.Context, name string, args map[string]any) (*JSONRPCResponse, error) {
-	req := JSONRPCRequest{
-		JSONRPC: "2.0",
-		ID:      c.nextRequestID(),
-		Method:  "tools/call",
-		Params: ToolCallParams{
-			Name:      name,
-			Arguments: args,
-		},
-	}
+// maxToolListPages bounds tools/list pagination against a misbehaving server.
+const maxToolListPages = 100
 
-	return c.doRequest(ctx, req)
-}
-
-// ListTools queries the server for available tools.
+// ListTools queries the server for available tools, following nextCursor
+// until the last page so the result holds the complete catalog. It
+// re-initializes once if the cached session has expired.
 func (c *Client) ListTools(ctx context.Context) (*JSONRPCResponse, error) {
-	req := JSONRPCRequest{
-		JSONRPC: "2.0",
-		ID:      c.nextRequestID(),
-		Method:  "tools/list",
+	var all []ToolInfo
+	seen := map[string]bool{}
+	cursor := ""
+	for page := 1; ; page++ {
+		var params any
+		if cursor != "" {
+			params = map[string]any{"cursor": cursor}
+		}
+		resp, err := c.withSessionRetry(ctx, func() (*JSONRPCResponse, error) {
+			return c.doRequest(ctx, JSONRPCRequest{
+				JSONRPC: "2.0",
+				ID:      c.nextRequestID(),
+				Method:  "tools/list",
+				Params:  params,
+			})
+		})
+		if err != nil || resp.Error != nil || resp.Result == nil {
+			return resp, err
+		}
+		all = append(all, resp.Result.Tools...)
+		next := resp.Result.NextCursor
+		if next == "" {
+			resp.Result.Tools = all
+			return resp, nil
+		}
+		if seen[next] || page >= maxToolListPages {
+			return nil, fmt.Errorf("tools/list: pagination did not end after %d page(s)", page)
+		}
+		seen[next] = true
+		cursor = next
 	}
+}
 
-	return c.doRequest(ctx, req)
+// withSessionRetry runs send and, if the server rejected the session, clears
+// it, re-initializes, and sends once more. A session rejection means the
+// request was not processed, so resending is safe.
+func (c *Client) withSessionRetry(ctx context.Context, send func() (*JSONRPCResponse, error)) (*JSONRPCResponse, error) {
+	resp, err := send()
+	if !isSessionError(resp, err) {
+		return resp, err
+	}
+	c.logf("--- MCP session invalid, re-initializing for %s", endpointForLog(c.endpoint))
+	c.sessionID = ""
+	ClearSession(c.endpoint)
+	if initErr := c.doInitialize(ctx); initErr != nil {
+		return nil, initErr
+	}
+	if c.sessionID != "" {
+		SaveSession(c.endpoint, c.sessionID)
+	}
+	return send()
 }
 
 // ListToolsCached returns tools from the session cache if available and fresh.
@@ -245,25 +277,49 @@ func (c *Client) ListToolsCached(ctx context.Context) ([]ToolInfo, error) {
 	return tools, nil
 }
 
-// isSessionError returns true when the response or error indicates the server
-// rejected the request due to an invalid or expired session.
+// isSessionError reports whether the server rejected a request because of its
+// session or credentials, before processing it, so re-initializing and
+// resending is safe even for tools/call. Only statuses that cannot follow
+// execution qualify: 401/403 (credentials) and 400/404 whose body mentions the
+// session (the MCP response to a missing or unknown Mcp-Session-Id), plus a
+// JSON-RPC session error. Other failures that merely mention a session, such
+// as a 503 from an upstream service, are not retried.
 func isSessionError(resp *JSONRPCResponse, err error) bool {
 	if err != nil {
-		msg := err.Error()
-		if strings.Contains(msg, "HTTP 401") || strings.Contains(msg, "HTTP 403") {
-			return true
+		status, body, ok := httpErrorStatus(err)
+		if !ok {
+			return false
 		}
-		if strings.Contains(msg, "session") || strings.Contains(msg, "Session") {
+		switch status {
+		case http.StatusUnauthorized, http.StatusForbidden:
 			return true
+		case http.StatusBadRequest, http.StatusNotFound:
+			return strings.Contains(strings.ToLower(body), "session")
 		}
+		return false
 	}
 	if resp != nil && resp.Error != nil {
-		msg := strings.ToLower(resp.Error.Message)
-		if strings.Contains(msg, "session") || strings.Contains(msg, "invalid session") {
-			return true
-		}
+		return strings.Contains(strings.ToLower(resp.Error.Message), "session")
 	}
 	return false
+}
+
+// httpErrorStatus parses the "HTTP <status>: <body>" errors doRequest returns.
+func httpErrorStatus(err error) (int, string, bool) {
+	msg := err.Error()
+	rest, ok := strings.CutPrefix(msg, "HTTP ")
+	if !ok {
+		return 0, "", false
+	}
+	code, body, ok := strings.Cut(rest, ":")
+	if !ok {
+		return 0, "", false
+	}
+	status, convErr := strconv.Atoi(code)
+	if convErr != nil {
+		return 0, "", false
+	}
+	return status, body, true
 }
 
 // doRequest sends a JSON-RPC request and parses the SSE response.
@@ -302,7 +358,7 @@ func (c *Client) doRequest(ctx context.Context, rpcReq JSONRPCRequest) (*JSONRPC
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := c.doHTTPWithRetry(ctx, httpReq, body)
+	resp, err := c.doHTTPWithRetry(ctx, httpReq, body, rpcReq.Method != "tools/call")
 	if err != nil {
 		return nil, err
 	}
@@ -343,15 +399,35 @@ func (c *Client) doRequest(ctx context.Context, rpcReq JSONRPCRequest) (*JSONRPC
 }
 
 // isRetryableStatus returns true for HTTP status codes that warrant a retry.
-func isRetryableStatus(code int) bool {
+// A non-idempotent request (tools/call, which may write) is retried only on
+// 429, where the server rejected it before doing any work; a 502, 503, or 504
+// from a gateway can arrive after the tool already ran.
+func isRetryableStatus(code int, idempotent bool) bool {
 	switch code {
-	case http.StatusTooManyRequests, // 429
-		http.StatusBadGateway,         // 502
+	case http.StatusTooManyRequests: // 429
+		return true
+	case http.StatusBadGateway, // 502
 		http.StatusServiceUnavailable, // 503
 		http.StatusGatewayTimeout:     // 504
-		return true
+		return idempotent
 	}
 	return false
+}
+
+// isRetryableNetworkError reports whether a transport error permits a retry.
+// Idempotent requests retry on any transport error. A non-idempotent request
+// retries only when the connection was never established, so the server
+// cannot have received it.
+func isRetryableNetworkError(err error, idempotent bool) bool {
+	if idempotent {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
 }
 
 // retryDelay computes the backoff duration for the given attempt, respecting
@@ -369,8 +445,9 @@ func retryDelay(attempt int, resp *http.Response, base time.Duration) time.Durat
 
 // doHTTPWithRetry executes the HTTP request, retrying on transient failures
 // with exponential backoff. body is the raw request payload used to reset the
-// request body on each retry.
-func (c *Client) doHTTPWithRetry(ctx context.Context, httpReq *http.Request, body []byte) (*http.Response, error) {
+// request body on each retry. idempotent is false for requests that may have
+// side effects, which are retried only when the server cannot have run them.
+func (c *Client) doHTTPWithRetry(ctx context.Context, httpReq *http.Request, body []byte, idempotent bool) (*http.Response, error) {
 	var resp *http.Response
 	var err error
 
@@ -388,7 +465,7 @@ func (c *Client) doHTTPWithRetry(ctx context.Context, httpReq *http.Request, bod
 			if errors.Is(err, errAuthenticatedRedirect) {
 				return nil, errAuthenticatedRedirect
 			}
-			if attempt < c.maxRetries {
+			if attempt < c.maxRetries && isRetryableNetworkError(err, idempotent) {
 				delay := c.retryBaseDelay * (1 << attempt)
 				c.logf("retrying request (attempt %d/%d) after %v...", attempt+1, c.maxRetries, delay)
 				select {
@@ -406,7 +483,7 @@ func (c *Client) doHTTPWithRetry(ctx context.Context, httpReq *http.Request, bod
 		}
 
 		// Successful status or non-retryable error status — return immediately.
-		if !isRetryableStatus(resp.StatusCode) {
+		if !isRetryableStatus(resp.StatusCode, idempotent) {
 			return resp, nil
 		}
 

@@ -119,15 +119,20 @@ func TestSchemaRegistry_WrongType(t *testing.T) {
 	}
 }
 
-func TestSchemaRegistry_UnknownToolPermissive(t *testing.T) {
-	reg, err := NewSchemaRegistry([]ToolInfo{})
+// A tool the server does not list cannot be called, so a dry run must not
+// report its arguments as valid.
+func TestSchemaRegistry_UnknownToolInvalid(t *testing.T) {
+	reg, err := NewSchemaRegistry([]ToolInfo{{Name: "Other"}})
 	if err != nil {
 		t.Fatalf("NewSchemaRegistry: %v", err)
 	}
 
 	result := reg.Validate("NonExistent", map[string]any{"anything": "goes"})
-	if !result.Valid {
-		t.Errorf("expected valid for unknown tool, got errors: %v", result.Errors)
+	if result.Valid {
+		t.Fatal("expected invalid for a tool the server does not list")
+	}
+	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "NonExistent") {
+		t.Errorf("unexpected errors: %v", result.Errors)
 	}
 }
 

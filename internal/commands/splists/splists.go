@@ -34,14 +34,11 @@ func spListsEndpoint() string {
 
 // SPLSitesCmd searches for SharePoint sites by name.
 type SPLSitesCmd struct {
-	Query string `help:"Search query for site name" optional:""`
+	Query string `help:"Full or partial site name or URL" required:""`
 }
 
 func (c *SPLSitesCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{}
-	if c.Query != "" {
-		args["searchQuery"] = c.Query
-	}
+	args := map[string]any{"search": c.Query}
 	data, err := ctx.CallToolData(spListsEndpoint(), "searchSitesByName", "search sites", args)
 	if err != nil {
 		return err

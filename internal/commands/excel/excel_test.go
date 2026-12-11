@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
 
@@ -30,21 +29,7 @@ func assertExcelDryRunValid(t *testing.T, output []byte) map[string]any {
 }
 
 func TestExcelCreateCmd_DryRunUsesActualArgs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "CreateWorkbook",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"fileName":   map[string]any{"type": "string"},
-					"csvContent": map[string]any{"type": "string"},
-					"shareWith":  map[string]any{"type": "string"},
-				},
-				"required": []any{"fileName", "csvContent"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "excel", "CreateWorkbook")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -73,22 +58,7 @@ func TestExcelCreateCmd_DryRunUsesActualArgs(t *testing.T) {
 }
 
 func TestExcelCommentCmd_DryRunUsesActualArgs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "CreateComment",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"driveId":     map[string]any{"type": "string"},
-					"documentId":  map[string]any{"type": "string"},
-					"cellAddress": map[string]any{"type": "string"},
-					"content":     map[string]any{"type": "string"},
-				},
-				"required": []any{"cellAddress", "driveId", "documentId", "content"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "excel", "CreateComment")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 
@@ -118,22 +88,7 @@ func TestExcelCommentCmd_DryRunUsesActualArgs(t *testing.T) {
 }
 
 func TestExcelReplyCmd_DryRunUsesActualArgs(t *testing.T) {
-	schemas := []mcp.ToolInfo{
-		{
-			Name: "ReplyToComment",
-			InputSchema: map[string]any{
-				"type":                 "object",
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"commentId":  map[string]any{"type": "string"},
-					"driveId":    map[string]any{"type": "string"},
-					"documentId": map[string]any{"type": "string"},
-					"newComment": map[string]any{"type": "string"},
-				},
-				"required": []any{"commentId", "driveId", "documentId", "newComment"},
-			},
-		},
-	}
+	schemas := testutil.SnapshotSchemas(t, "excel", "ReplyToComment")
 	ctx, buf := testutil.SetupTestServerWithSchemas(t, nil, schemas)
 	ctx.DryRun = true
 

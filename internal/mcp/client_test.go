@@ -3,8 +3,10 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -394,7 +396,7 @@ func TestClient_RetryOn502(t *testing.T) {
 		logs = append(logs, fmt.Sprintf(format, args...))
 	})
 
-	resp, err := client.CallTool(context.Background(), "Test", nil)
+	resp, err := client.ListTools(context.Background())
 	if err != nil {
 		t.Fatalf("expected success after retry, got error: %v", err)
 	}
@@ -422,8 +424,8 @@ func TestClient_RetryExhausted(t *testing.T) {
 	var callCount atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount.Add(1)
-		w.WriteHeader(http.StatusBadGateway)
-		w.Write([]byte("bad gateway")) //nolint:errcheck
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte("throttled")) //nolint:errcheck
 	}))
 	defer server.Close()
 
@@ -436,8 +438,8 @@ func TestClient_RetryExhausted(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error after exhausted retries")
 	}
-	if !strings.Contains(err.Error(), "502") {
-		t.Errorf("expected error to contain '502', got: %s", err.Error())
+	if !strings.Contains(err.Error(), "429") {
+		t.Errorf("expected error to contain '429', got: %s", err.Error())
 	}
 	// 1 initial + 2 retries = 3 total calls
 	if int(callCount.Load()) != 3 {
@@ -586,9 +588,26 @@ func TestIsSessionError(t *testing.T) {
 			expect: true,
 		},
 		{
-			name:   "session keyword in error",
-			err:    fmt.Errorf("invalid session ID"),
+			name:   "HTTP 404 session not found",
+			err:    fmt.Errorf(`HTTP 404: {"error":{"code":-32001,"message":"Session not found"}}`),
 			expect: true,
+		},
+		{
+			name:   "HTTP 400 missing session header",
+			err:    fmt.Errorf("HTTP 400: Bad Request: missing Mcp-Session-Id"),
+			expect: true,
+		},
+		{
+			// A 503 may arrive after the tool ran; mentioning a session must
+			// not turn it into a resend.
+			name:   "HTTP 503 mentioning a session",
+			err:    fmt.Errorf("HTTP 503: upstream session unavailable"),
+			expect: false,
+		},
+		{
+			name:   "non-HTTP error mentioning a session",
+			err:    fmt.Errorf("invalid session ID"),
+			expect: false,
 		},
 		{
 			name: "RPC error with session message",
@@ -811,5 +830,184 @@ func TestEndpointForLogRedactsTenant(t *testing.T) {
 	want := "https://agent365.svc.cloud.microsoft/agents/tenants/tenant-redacted/servers/mcp_MailTools"
 	if got != want {
 		t.Fatalf("endpointForLog() = %q, want %q", got, want)
+	}
+}
+
+// A tools/call may have run before a gateway returned 502/503/504 or before the
+// connection dropped, so it must not be replayed. Reads are still retried.
+func TestClient_ToolCallNotReplayedAfterPossibleExecution(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		var callCount atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			callCount.Add(1)
+			w.WriteHeader(status)
+		}))
+		client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+		client.retryBaseDelay = time.Millisecond
+
+		if _, err := client.CallTool(context.Background(), "SendEmail", nil); err == nil {
+			t.Errorf("status %d: expected error", status)
+		}
+		if got := callCount.Load(); got != 1 {
+			t.Errorf("status %d: tools/call sent %d times, want 1", status, got)
+		}
+		server.Close()
+	}
+
+	var callCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount.Add(1)
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Fatal("response writer cannot hijack")
+		}
+		conn, _, _ := hj.Hijack()
+		conn.Close() // request received, connection dropped before a response
+	}))
+	defer server.Close()
+	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+	client.retryBaseDelay = time.Millisecond
+	if _, err := client.CallTool(context.Background(), "SendEmail", nil); err == nil {
+		t.Fatal("expected error for dropped connection")
+	}
+	if got := callCount.Load(); got != 1 {
+		t.Errorf("dropped connection: tools/call sent %d times, want 1", got)
+	}
+	callCount.Store(0)
+	if _, err := client.ListTools(context.Background()); err == nil {
+		t.Fatal("expected error for dropped connection")
+	}
+	if got := callCount.Load(); got != 3 {
+		t.Errorf("dropped connection: tools/list sent %d times, want 3", got)
+	}
+}
+
+func TestIsRetryableNetworkError(t *testing.T) {
+	dial := &net.OpError{Op: "dial", Err: errors.New("connection refused")}
+	read := &net.OpError{Op: "read", Err: errors.New("connection reset")}
+	if !isRetryableNetworkError(dial, false) {
+		t.Error("dial error should be retryable for tools/call")
+	}
+	if isRetryableNetworkError(read, false) {
+		t.Error("read error must not be retryable for tools/call")
+	}
+	if !isRetryableNetworkError(read, true) {
+		t.Error("read error should be retryable for idempotent requests")
+	}
+}
+
+// An expired cached session must not make tools/list fail (seen live as
+// HTTP 404 "Session not found").
+func TestClient_ListTools_RetriesOnSessionError(t *testing.T) {
+	withTempHome(t)
+
+	var lists atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req JSONRPCRequest
+		json.Unmarshal(body, &req) //nolint:errcheck
+
+		if req.Method == "initialize" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Mcp-Session-Id", "new-session")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2024-11-05"}}`, req.ID)
+			return
+		}
+		if lists.Add(1) == 1 {
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"error":{"code":-32001,"message":"Session not found"}}`)) //nolint:errcheck
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"GetMyDetails"}]}}`, req.ID)
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+	client.sessionID = "stale-session"
+
+	resp, err := client.ListTools(context.Background())
+	if err != nil {
+		t.Fatalf("ListTools failed: %v", err)
+	}
+	if resp.Result == nil || len(resp.Result.Tools) != 1 {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	if client.sessionID != "new-session" {
+		t.Errorf("sessionID = %q, want new-session", client.sessionID)
+	}
+}
+
+// tools/list must follow nextCursor; otherwise later-page tools look removed.
+func TestClient_ListToolsFollowsNextCursor(t *testing.T) {
+	var cursors []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID     int `json:"id"`
+			Params struct {
+				Cursor string `json:"cursor"`
+			} `json:"params"`
+		}
+		json.Unmarshal(body, &req) //nolint:errcheck
+		cursors = append(cursors, req.Params.Cursor)
+		w.Header().Set("Content-Type", "application/json")
+		if req.Params.Cursor == "" {
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"a"}],"nextCursor":"page2"}}`, req.ID)
+			return
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"b"}]}}`, req.ID)
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+	resp, err := client.ListTools(context.Background())
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if got := len(resp.Result.Tools); got != 2 || resp.Result.Tools[1].Name != "b" {
+		t.Fatalf("tools = %+v, want a and b", resp.Result.Tools)
+	}
+	if len(cursors) != 2 || cursors[1] != "page2" {
+		t.Errorf("cursors sent = %q, want [\"\" \"page2\"]", cursors)
+	}
+}
+
+func TestClient_ListToolsStopsOnRepeatedCursor(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req JSONRPCRequest
+		json.Unmarshal(body, &req) //nolint:errcheck
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"a"}],"nextCursor":"same"}}`, req.ID)
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+	if _, err := client.ListTools(context.Background()); err == nil || !strings.Contains(err.Error(), "pagination") {
+		t.Fatalf("err = %v, want a pagination error", err)
+	}
+}
+
+// A 503 that mentions a session may follow execution, so it must not trigger
+// session recovery and a resend of tools/call.
+func TestClient_ToolCallNotResentOnSessionWorded503(t *testing.T) {
+	withTempHome(t)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte("upstream session unavailable")) //nolint:errcheck
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+	client.retryBaseDelay = time.Millisecond
+	client.sessionID = "existing-session"
+	if _, err := client.CallTool(context.Background(), "SendEmail", nil); err == nil {
+		t.Fatal("expected an error")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("requests sent = %d, want 1 (no re-initialize and resend)", got)
 	}
 }

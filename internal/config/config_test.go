@@ -210,3 +210,22 @@ func TestMCPResponseHeaderTimeout(t *testing.T) {
 		t.Fatalf("copilot zero override = %v, want 0", got)
 	}
 }
+
+func TestResolveServer(t *testing.T) {
+	tests := map[string]string{
+		"mail":             "mcp_MailTools",
+		"mcp_JiraServer":   "mcp_JiraServer",
+		"mcp_D365CX_Sales": "mcp_D365CX_Sales",
+		"OOB_00000000-0000-0000-0000-000000000000": "OOB_00000000-0000-0000-0000-000000000000",
+		"OOB_x/../servers":                         "",
+		"unknown":                                  "",
+		"mcp_Bad/../servers":                       "",
+		"mcp_Query?x=1":                            "",
+		"JiraServer":                               "",
+	}
+	for in, want := range tests {
+		if got := ResolveServer(in); got != want {
+			t.Errorf("ResolveServer(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

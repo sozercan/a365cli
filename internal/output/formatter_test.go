@@ -545,3 +545,17 @@ func TestPrintListFromData_FallsBackToItem(t *testing.T) {
 		t.Fatalf("expected fallback item, got %#v", parsed)
 	}
 }
+
+// Async writes return handles (operation tokens, session IDs) the user needs
+// for the next command, so table output must show them.
+func TestPrintMutationResult_HumanShowsFields(t *testing.T) {
+	var buf bytes.Buffer
+	f := &Formatter{Format: FormatHuman, Writer: &buf}
+	if err := f.PrintMutationResult("Copy started", map[string]any{"operationToken": "op-123"}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "Copy started") || !strings.Contains(out, "op-123") {
+		t.Errorf("output = %q, want the message and the operation token", out)
+	}
+}

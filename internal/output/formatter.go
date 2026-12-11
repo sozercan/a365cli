@@ -112,6 +112,21 @@ func (f *Formatter) PrintMutation(msg string, data map[string]any) error {
 	}
 }
 
+// PrintMutationResult outputs a write's confirmation followed by the server's
+// result fields. Use it when the response holds something the user needs next,
+// such as an async operation token or a session ID, which PrintMutation would
+// hide in table and TSV output.
+func (f *Formatter) PrintMutationResult(msg string, data map[string]any) error {
+	switch f.Format {
+	case FormatJSON:
+		return f.writeJSON(data)
+	default:
+		fmt.Fprintln(f.Writer, msg)
+		RenderKeyValue(f.Writer, data)
+		return nil
+	}
+}
+
 // PrintDryRun outputs what WOULD happen without executing.
 func (f *Formatter) PrintDryRun(action string, data map[string]any) error {
 	switch f.Format {
