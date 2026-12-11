@@ -22,6 +22,8 @@ var (
 	publicGUIDs = map[string]string{
 		config.DefaultAudience:                 "agent365 resource ID",
 		config.DefaultClientID:                 "public first-party client ID",
+		config.DefaultWorkIQClientID:           "public Work IQ CLI client ID",
+		config.WorkIQResourceID:                "public Work IQ resource ID",
 		"550e8400-e29b-41d4-a716-446655440000": "RFC 4122 example UUID",
 		"c42b9cae-ea4f-4ab7-9717-81576235ccac": "public Microsoft 365 license SKU ID",
 		"05e9a617-0261-4cee-bb44-138d3ef5d965": "public Microsoft 365 license SKU ID",

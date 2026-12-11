@@ -26,6 +26,8 @@ type interactiveCredential interface {
 type Credential struct {
 	cred       interactiveCredential
 	scope      string
+	recordFile string
+	loginCmd   string
 	persistent bool
 }
 
@@ -54,6 +56,22 @@ type CredentialOptions struct {
 	// RedirectPort fixes the local port of the browser flow's
 	// http://localhost redirect listener (0 picks a random free port).
 	RedirectPort int
+
+	// Scope is the token scope (default: the agent365 gateway scope).
+	Scope string
+	// RecordFile names the auth record under ~/.a365 (default: the agent365
+	// record). A separate client needs its own record.
+	RecordFile string
+	// LoginCommand is suggested when interactive sign-in is required.
+	LoginCommand string
+}
+
+// WorkIQOptions returns credential options for the Work IQ sign-in profile.
+func WorkIQOptions(opts CredentialOptions) CredentialOptions {
+	opts.Scope = config.WorkIQScope
+	opts.RecordFile = config.WorkIQAuthRecordFile
+	opts.LoginCommand = "a365 auth login --workiq"
+	return opts
 }
 
 // BrowserAvailable reports whether a browser launcher is likely available.
@@ -80,8 +98,18 @@ func NewCredential(clientID, tenantID string) (*Credential, error) {
 
 // NewCredentialWithOptions creates a credential with explicit fallback policy.
 func NewCredentialWithOptions(clientID, tenantID string, credentialOpts CredentialOptions) (*Credential, error) {
+	if credentialOpts.RecordFile == "" {
+		credentialOpts.RecordFile = config.AuthRecordFile
+	}
+	if credentialOpts.Scope == "" {
+		credentialOpts.Scope = config.DefaultScope
+	}
+	if credentialOpts.LoginCommand == "" {
+		credentialOpts.LoginCommand = "a365 auth login"
+	}
+
 	// Load the cached account selection used for silent token acquisition.
-	record, err := LoadAuthRecord()
+	record, err := LoadAuthRecordFile(credentialOpts.RecordFile)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("load auth record: %w", err)
 	}
@@ -114,7 +142,9 @@ func NewCredentialWithOptions(clientID, tenantID string, credentialOpts Credenti
 
 	return &Credential{
 		cred:       cred,
-		scope:      config.DefaultScope,
+		scope:      credentialOpts.Scope,
+		recordFile: credentialOpts.RecordFile,
+		loginCmd:   credentialOpts.LoginCommand,
 		persistent: persistent,
 	}, nil
 }
@@ -176,7 +206,7 @@ func (c *Credential) TokenProvider() func(ctx context.Context) (string, error) {
 		if err != nil {
 			var required *azidentity.AuthenticationRequiredError
 			if errors.As(err, &required) {
-				return "", fmt.Errorf("authentication required — run 'a365 auth login' first: %w", err)
+				return "", fmt.Errorf("authentication required — run '%s' first: %w", c.loginCmd, err)
 			}
 			return "", fmt.Errorf("get token: %w", err)
 		}
@@ -197,7 +227,7 @@ func (c *Credential) Authenticate(ctx context.Context) (azcore.AccessToken, erro
 
 	// A successful login must be durable enough for the next command to select
 	// the same account. Report persistence failures instead of claiming success.
-	if err := cacheAuthenticationRecord(&record); err != nil {
+	if err := cacheAuthenticationRecord(c.recordFile, &record); err != nil {
 		return azcore.AccessToken{}, err
 	}
 
@@ -212,8 +242,8 @@ func (c *Credential) Authenticate(ctx context.Context) (azcore.AccessToken, erro
 	return token, nil
 }
 
-func cacheAuthenticationRecord(record *azidentity.AuthenticationRecord) error {
-	if err := SaveAuthRecord(record); err != nil {
+func cacheAuthenticationRecord(name string, record *azidentity.AuthenticationRecord) error {
+	if err := SaveAuthRecordFile(name, record); err != nil {
 		return fmt.Errorf("cache auth record: %w", err)
 	}
 	return nil

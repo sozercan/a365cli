@@ -10,18 +10,28 @@ import (
 	"github.com/sozercan/a365cli/internal/config"
 )
 
-// authRecordPath returns the path to the auth record JSON file.
+// authRecordPath returns the path to the agent365 auth record JSON file.
 func authRecordPath() (string, error) {
+	return authRecordFilePath(config.AuthRecordFile)
+}
+
+// authRecordFilePath returns the path to a named auth record under ~/.a365.
+func authRecordFilePath(name string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("get home dir: %w", err)
 	}
-	return filepath.Join(home, config.AuthRecordDir, config.AuthRecordFile), nil
+	return filepath.Join(home, config.AuthRecordDir, name), nil
 }
 
-// SaveAuthRecord persists the authentication record to disk.
+// SaveAuthRecord persists the agent365 authentication record to disk.
 func SaveAuthRecord(record *azidentity.AuthenticationRecord) error {
-	path, err := authRecordPath()
+	return SaveAuthRecordFile(config.AuthRecordFile, record)
+}
+
+// SaveAuthRecordFile persists an authentication record under ~/.a365/name.
+func SaveAuthRecordFile(name string, record *azidentity.AuthenticationRecord) error {
+	path, err := authRecordFilePath(name)
 	if err != nil {
 		return err
 	}
@@ -42,9 +52,14 @@ func SaveAuthRecord(record *azidentity.AuthenticationRecord) error {
 	return nil
 }
 
-// LoadAuthRecord reads the cached authentication record from disk.
+// LoadAuthRecord reads the cached agent365 authentication record from disk.
 func LoadAuthRecord() (*azidentity.AuthenticationRecord, error) {
-	path, err := authRecordPath()
+	return LoadAuthRecordFile(config.AuthRecordFile)
+}
+
+// LoadAuthRecordFile reads the auth record stored under ~/.a365/name.
+func LoadAuthRecordFile(name string) (*azidentity.AuthenticationRecord, error) {
+	path, err := authRecordFilePath(name)
 	if err != nil {
 		return nil, err
 	}
@@ -69,9 +84,14 @@ func RemoveAuthRecord() error {
 		return err
 	}
 
-	// Remove auth record file
+	// Remove the agent365 and Work IQ auth record files.
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove auth record: %w", err)
+	}
+	if workIQ, err := authRecordFilePath(config.WorkIQAuthRecordFile); err == nil {
+		if err := os.Remove(workIQ); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove Work IQ auth record: %w", err)
+		}
 	}
 
 	if err := clearTokenCache(); err != nil {
@@ -81,9 +101,14 @@ func RemoveAuthRecord() error {
 	return nil
 }
 
-// HasCachedAuth checks if there's a cached auth record on disk.
+// HasCachedAuth checks if there's a cached agent365 auth record on disk.
 func HasCachedAuth() bool {
-	path, err := authRecordPath()
+	return HasCachedAuthFile(config.AuthRecordFile)
+}
+
+// HasCachedAuthFile checks if the named auth record exists under ~/.a365.
+func HasCachedAuthFile(name string) bool {
+	path, err := authRecordFilePath(name)
 	if err != nil {
 		return false
 	}

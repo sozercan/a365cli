@@ -43,7 +43,55 @@ const (
 	// tenant used in first-party MCP endpoint paths. It is distinct from
 	// A365_TENANT_ID, which may contain an authority alias such as organizations.
 	ResolvedTenantEnv = "A365_RESOLVED_TENANT_ID"
+
+	// WorkIQServer is the server name behind the "workiq" service alias. Work
+	// IQ is not behind the agent365 gateway: it has its own endpoint, Entra
+	// resource, and consent, so it uses a separate sign-in (auth login --workiq).
+	WorkIQServer = "WorkIQ"
+
+	// DefaultWorkIQEndpoint is the Work IQ MCP endpoint.
+	DefaultWorkIQEndpoint = "https://workiq.svc.cloud.microsoft/mcp"
+
+	// WorkIQResourceID is the Work IQ API's Entra application ID.
+	WorkIQResourceID = "fdcc1f02-fc51-4226-8753-f668596af7f7"
+
+	// WorkIQScope is the delegated scope Work IQ advertises in its OAuth
+	// protected-resource metadata.
+	WorkIQScope = WorkIQResourceID + "/WorkIQAgent.Ask"
+
+	// DefaultWorkIQClientID is Microsoft's public "Work IQ CLI" client, the one
+	// its MCP plugins use; tenants enable Work IQ by consenting to it.
+	DefaultWorkIQClientID = "ba081686-5d24-4bc6-a0d6-d034ecffed87"
+
+	// WorkIQRedirectPort is the localhost redirect port the Work IQ CLI client
+	// is registered with.
+	WorkIQRedirectPort = 12798
+
+	// WorkIQAuthRecordFile holds the Work IQ sign-in, kept apart from the
+	// agent365 one because it belongs to a different client.
+	WorkIQAuthRecordFile = "auth-record-workiq.json"
 )
+
+// WorkIQClientID returns the client for 'auth login --workiq':
+// A365_WORKIQ_CLIENT_ID when set, else Microsoft's Work IQ CLI app.
+func WorkIQClientID() string {
+	if v := WorkIQClientIDOverride(); v != "" {
+		return v
+	}
+	return DefaultWorkIQClientID
+}
+
+// WorkIQClientIDOverride returns A365_WORKIQ_CLIENT_ID, which pins Work IQ to
+// that client's dedicated sign-in instead of trying the regular one first.
+func WorkIQClientIDOverride() string {
+	return strings.TrimSpace(os.Getenv("A365_WORKIQ_CLIENT_ID"))
+}
+
+// IsWorkIQEndpoint reports whether endpoint is the Work IQ MCP endpoint, whose
+// requests need the Work IQ token.
+func IsWorkIQEndpoint(endpoint string) bool {
+	return endpoint != "" && endpoint == ServerEndpoint(WorkIQServer)
+}
 
 // Servers maps friendly names to agent365 MCP server names.
 var Servers = map[string]string{
@@ -64,6 +112,7 @@ var Servers = map[string]string{
 	"dataverse":  "mcp_DataverseServer",
 	"admin":      "mcp_Admin365_GraphTools",
 	"nlweb":      "mcp_NLWeb",
+	"workiq":     WorkIQServer,
 	// Discovered via discoverToolServers
 	"websearch":       "mcp_WebSearchTools",
 	"w365":            "mcp_W365ComputerUse",
@@ -176,6 +225,15 @@ func ResolveServer(nameOrService string) string {
 
 // ServerEndpoint returns the MCP endpoint for a gateway server name.
 func ServerEndpoint(server string) string {
+	if server == WorkIQServer {
+		// Work IQ never follows A365_ENDPOINT: that overrides the agent365
+		// gateway, which must not receive Work IQ tokens.
+		if v := strings.TrimSpace(os.Getenv("A365_WORKIQ_ENDPOINT")); v != "" {
+			return v
+		}
+		return DefaultWorkIQEndpoint
+	}
+
 	// Explicit endpoint overrides retain their historical base-URL behavior for
 	// local mocks and private gateways.
 	if os.Getenv("A365_ENDPOINT") != "" {

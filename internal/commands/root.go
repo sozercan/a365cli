@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sozercan/a365cli/internal/auth"
+	"github.com/sozercan/a365cli/internal/config"
 	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/output"
 )
@@ -16,11 +17,14 @@ import (
 type Context struct {
 	Ctx           context.Context
 	TokenProvider mcp.TokenProvider
-	Output        *output.Formatter
-	Verbose       bool
-	ClientID      string
-	TenantID      string
-	UserUPN       string // Signed-in user's UPN (email), from cached auth record
+	// WorkIQTokenProvider supplies tokens for the Work IQ endpoint, which has
+	// its own client and consent. It is built on first use when nil.
+	WorkIQTokenProvider mcp.TokenProvider
+	Output              *output.Formatter
+	Verbose             bool
+	ClientID            string
+	TenantID            string
+	UserUPN             string // Signed-in user's UPN (email), from cached auth record
 
 	// Safety flags
 	Force   bool // Skip confirmation prompts
@@ -30,7 +34,11 @@ type Context struct {
 
 // NewMCPClient creates an MCP client for the given endpoint, wired with auth and verbose settings.
 func (c *Context) NewMCPClient(endpoint string) *mcp.Client {
-	client := mcp.NewClient(endpoint, c.TokenProvider)
+	provider := c.TokenProvider
+	if config.IsWorkIQEndpoint(endpoint) {
+		provider = c.workIQTokens
+	}
+	client := mcp.NewClient(endpoint, provider)
 	if c.Verbose {
 		client.SetVerbose(func(format string, args ...any) {
 			fmt.Fprintf(os.Stderr, format+"\n", args...)
@@ -97,6 +105,88 @@ func (c *Context) EnsureAuth() error {
 	c.TokenProvider = cred.TokenProvider()
 	c.UserUPN = auth.GetCachedUsername()
 	return nil
+}
+
+// workIQTokens returns a Work IQ token, choosing its source on first use.
+func (c *Context) workIQTokens(ctx context.Context) (string, error) {
+	if c.WorkIQTokenProvider == nil {
+		provider, err := c.newWorkIQTokenProvider()
+		if err != nil {
+			return "", err
+		}
+		c.WorkIQTokenProvider = provider
+	}
+	return c.WorkIQTokenProvider(ctx)
+}
+
+// workIQSource is one way to obtain a Work IQ token.
+type workIQSource struct {
+	clientID string
+	tokens   mcp.TokenProvider
+}
+
+// newWorkIQTokenProvider builds the Work IQ token chain. The regular sign-in
+// is tried first, requesting the Work IQ scope as a separate token (the
+// gateway token is never reused). A dedicated 'auth login --workiq' sign-in,
+// Microsoft's Work IQ CLI app, is the fallback for tenants that consented only
+// that app. An explicit A365_WORKIQ_CLIENT_ID pins the client instead.
+func (c *Context) newWorkIQTokenProvider() (mcp.TokenProvider, error) {
+	base := auth.CredentialOptions{
+		DisableAutomaticAuthentication:           true,
+		AllowAutomaticAuthenticationWithoutCache: c.CanPrompt() && !c.NoInput,
+	}
+	var sources []workIQSource
+	add := func(clientID string, opts auth.CredentialOptions) {
+		cred, err := auth.NewCredentialWithOptions(clientID, c.TenantID, opts)
+		if err != nil {
+			sources = append(sources, workIQSource{clientID, func(context.Context) (string, error) { return "", err }})
+			return
+		}
+		sources = append(sources, workIQSource{clientID, cred.TokenProvider()})
+	}
+
+	hasDedicated := auth.HasCachedAuthFile(config.WorkIQAuthRecordFile)
+	if pinned := config.WorkIQClientIDOverride(); pinned != "" {
+		if !hasDedicated {
+			return nil, fmt.Errorf("A365_WORKIQ_CLIENT_ID is set: sign in with 'a365 auth login --workiq'")
+		}
+		add(pinned, auth.WorkIQOptions(base))
+	} else {
+		if auth.HasCachedAuth() {
+			clientID := c.ClientID
+			if clientID == "" {
+				clientID = config.DefaultClientID
+			}
+			opts := base
+			opts.Scope = config.WorkIQScope
+			add(clientID, opts)
+		}
+		if hasDedicated {
+			add(config.DefaultWorkIQClientID, auth.WorkIQOptions(base))
+		}
+		if len(sources) == 0 {
+			return nil, fmt.Errorf("authentication required — run 'a365 auth login' first")
+		}
+	}
+	return chainWorkIQSources(sources), nil
+}
+
+// chainWorkIQSources tries each source in order and sticks with the first one
+// that succeeds.
+func chainWorkIQSources(sources []workIQSource) mcp.TokenProvider {
+	return func(ctx context.Context) (string, error) {
+		var failures []string
+		for i, source := range sources {
+			token, err := source.tokens(ctx)
+			if err == nil {
+				sources = sources[i:] // keep using the source that works
+				return token, nil
+			}
+			failures = append(failures, fmt.Sprintf("client %s: %v", source.clientID, err))
+		}
+		return "", fmt.Errorf("cannot get a Work IQ token (scope %s): %s; if your tenant has consented only Microsoft's Work IQ CLI app, run 'a365 auth login --workiq', otherwise ask an administrator to grant consent",
+			config.WorkIQScope, strings.Join(failures, "; "))
+	}
 }
 
 // Confirm prompts the user for confirmation before a destructive action.

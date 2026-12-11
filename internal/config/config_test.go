@@ -229,3 +229,20 @@ func TestResolveServer(t *testing.T) {
 		}
 	}
 }
+
+// A365_ENDPOINT overrides the agent365 gateway only; Work IQ must never be
+// routed there, or the gateway would receive Work IQ tokens.
+func TestWorkIQEndpointIgnoresGatewayOverride(t *testing.T) {
+	t.Setenv("A365_ENDPOINT", "https://private-gateway.example.com/agents/servers/")
+	t.Setenv("A365_WORKIQ_ENDPOINT", "")
+	if got := Endpoint("workiq"); got != DefaultWorkIQEndpoint {
+		t.Errorf("Endpoint(workiq) = %q, want %q", got, DefaultWorkIQEndpoint)
+	}
+	if IsWorkIQEndpoint(Endpoint("mail")) {
+		t.Error("a gateway endpoint must not be treated as Work IQ")
+	}
+	t.Setenv("A365_WORKIQ_ENDPOINT", "https://workiq.example.com/mcp")
+	if got := Endpoint("workiq"); got != "https://workiq.example.com/mcp" {
+		t.Errorf("Endpoint(workiq) = %q, want the A365_WORKIQ_ENDPOINT override", got)
+	}
+}

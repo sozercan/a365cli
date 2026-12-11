@@ -14,6 +14,7 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/sozercan/a365cli/internal/auth"
+	"github.com/sozercan/a365cli/internal/config"
 	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/output"
 )
@@ -29,16 +30,31 @@ type AuthCmd struct {
 // AuthLoginCmd performs interactive browser or device code login.
 type AuthLoginCmd struct {
 	NoBrowser  bool `help:"Don't launch a browser; print the sign-in URL to open on another machine. The browser there must reach this host's --port on localhost (e.g. ssh -L). Used automatically when no browser launcher is found." xor:"flow"`
-	Port       int  `help:"Local redirect port used with --no-browser." default:"8400"`
+	Port       int  `help:"Local redirect port used with --no-browser (default 8400; 12798 with --workiq)." default:"0"`
 	DeviceCode bool `help:"Sign in with a device code instead of a browser redirect. Some tenants block this flow with Conditional Access." xor:"flow"`
+	WorkIQ     bool `name:"workiq" help:"Sign in with Microsoft's Work IQ CLI app (or A365_WORKIQ_CLIENT_ID); only needed when your tenant has not consented Work IQ for the regular client."`
+}
+
+// loginPort resolves the redirect port: an explicit --port, else the
+// profile default (the Work IQ client is registered for port 12798).
+func (c *AuthLoginCmd) loginPort() int {
+	switch {
+	case c.Port != 0:
+		return c.Port
+	case c.WorkIQ:
+		return config.WorkIQRedirectPort
+	default:
+		return 8400
+	}
 }
 
 func (c *AuthLoginCmd) Run(ctx *Context) error {
 	if ctx.NoInput || !isTerminal() {
 		return fmt.Errorf("login requires interactive input")
 	}
-	if c.Port < 1 || c.Port > 65535 {
-		return fmt.Errorf("invalid --port %d: must be between 1 and 65535", c.Port)
+	port := c.loginPort()
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("invalid --port %d: must be between 1 and 65535", port)
 	}
 
 	noBrowser := c.NoBrowser
@@ -56,10 +72,16 @@ func (c *AuthLoginCmd) Run(ctx *Context) error {
 		DeviceCode:                               c.DeviceCode,
 		DeviceCodePrompt:                         ctx.Output.Writer,
 	}
+	clientID, recordFile := ctx.ClientID, config.AuthRecordFile
 	if noBrowser {
-		credOpts.RedirectPort = c.Port
+		credOpts.RedirectPort = port
 	}
-	cred, err := auth.NewCredentialWithOptions(ctx.ClientID, ctx.TenantID, credOpts)
+	if c.WorkIQ {
+		clientID, recordFile = config.WorkIQClientID(), config.WorkIQAuthRecordFile
+		credOpts = auth.WorkIQOptions(credOpts)
+		credOpts.RedirectPort = port
+	}
+	cred, err := auth.NewCredentialWithOptions(clientID, ctx.TenantID, credOpts)
 	if err != nil {
 		return fmt.Errorf("create credential: %w", err)
 	}
@@ -75,7 +97,7 @@ func (c *AuthLoginCmd) Run(ctx *Context) error {
 	var token azcore.AccessToken
 	if noBrowser {
 		token, err = cred.AuthenticateWithoutBrowser(sigCtx, func(u string) {
-			printNoBrowserInstructions(ctx.Output.Writer, u, c.Port)
+			printNoBrowserInstructions(ctx.Output.Writer, u, port)
 		})
 	} else {
 		token, err = cred.Authenticate(sigCtx)
@@ -87,7 +109,10 @@ func (c *AuthLoginCmd) Run(ctx *Context) error {
 		return fmt.Errorf("login failed: %w", err)
 	}
 
-	username := auth.GetCachedUsername()
+	username := ""
+	if record, err := auth.LoadAuthRecordFile(recordFile); err == nil {
+		username = record.Username
+	}
 	if username != "" {
 		fmt.Fprintf(ctx.Output.Writer, "Authenticated as %s\n", username)
 	} else {
@@ -102,22 +127,30 @@ func (c *AuthLoginCmd) Run(ctx *Context) error {
 type AuthStatusCmd struct{}
 
 func (c *AuthStatusCmd) Run(ctx *Context) error {
-	record, err := auth.LoadAuthRecord()
+	if err := printAuthRecordStatus(ctx, config.AuthRecordFile, "", "a365 auth login"); err != nil {
+		return err
+	}
+	if auth.HasCachedAuthFile(config.WorkIQAuthRecordFile) {
+		return printAuthRecordStatus(ctx, config.WorkIQAuthRecordFile, "Work IQ ", "a365 auth login --workiq")
+	}
+	return nil
+}
+
+func printAuthRecordStatus(ctx *Context, file, label, loginCmd string) error {
+	record, err := auth.LoadAuthRecordFile(file)
 	if errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintln(ctx.Output.Writer, "Not authenticated. Run 'a365 auth login' to sign in.")
+		fmt.Fprintf(ctx.Output.Writer, "%sNot authenticated. Run '%s' to sign in.\n", label, loginCmd)
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("cached authentication record is invalid — run 'a365 auth logout' then 'a365 auth login': %w", err)
+		return fmt.Errorf("cached %sauthentication record is invalid — run 'a365 auth logout' then '%s': %w", label, loginCmd, err)
 	}
 
-	username := record.Username
-	if username != "" {
-		fmt.Fprintf(ctx.Output.Writer, "Cached account: %s (token not verified)\n", username)
+	if record.Username != "" {
+		fmt.Fprintf(ctx.Output.Writer, "%sCached account: %s (token not verified)\n", label, record.Username)
 	} else {
-		fmt.Fprintln(ctx.Output.Writer, "Cached account record found (token not verified)")
+		fmt.Fprintf(ctx.Output.Writer, "%sCached account record found (token not verified)\n", label)
 	}
-
 	return nil
 }
 

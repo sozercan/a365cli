@@ -17,7 +17,21 @@ func ExtractContent(resp *mcp.JSONRPCResponse) (map[string]any, error) {
 	if resp.Error != nil {
 		return nil, fmt.Errorf("MCP error %d: %s", resp.Error.Code, resp.Error.Message)
 	}
-	if resp.Result == nil || len(resp.Result.Content) == 0 {
+	if resp.Result == nil {
+		return nil, fmt.Errorf("empty response")
+	}
+	// Structured content is the authoritative tool result when present. An
+	// explicitly empty object is a valid (empty) result unless the server also
+	// sent text content to fall back on.
+	if sc := resp.Result.StructuredContent; sc != nil {
+		if len(sc) > 0 {
+			return unwrapRawResponse(sc), nil
+		}
+		if len(resp.Result.Content) == 0 {
+			return map[string]any{}, nil
+		}
+	}
+	if len(resp.Result.Content) == 0 {
 		return nil, fmt.Errorf("empty response")
 	}
 

@@ -6233,5 +6233,1096 @@
         }
       }
     ]
+  },
+  "workiq": {
+    "server": "WorkIQ",
+    "tools": [
+      {
+        "name": "ask",
+        "inputSchema": {
+          "properties": {
+            "agentId": {
+              "default": null,
+              "description": "Optional agent ID to target a specific agent. Defaults to bizchat-as-gpt-scenario.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "conversationId": {
+              "default": null,
+              "description": "Optional conversation ID to continue an existing conversation",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fileUrls": {
+              "default": null,
+              "description": "Optional list of OneDrive or SharePoint file URLs to use as context",
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "question": {
+              "description": "The question to ask",
+              "type": "string"
+            },
+            "resources": {
+              "default": null,
+              "description": "Optional Add content resources using the faceted entity-reference shape. Each item must contain exactly one of: person { upn }, file/site/event/message/emailConversation { url, optional id, optional displayName }, chat/channel { url, optional displayName }, or external { url } / external { itemId, contentSource }. Chat/channel ids are derived from Teams URL thread ids.",
+              "items": {
+                "properties": {
+                  "channel": {
+                    "properties": {
+                      "displayName": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "chat": {
+                    "properties": {
+                      "displayName": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "emailConversation": {
+                    "properties": {
+                      "displayName": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "event": {
+                    "properties": {
+                      "displayName": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "external": {
+                    "properties": {
+                      "contentSource": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "itemId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "file": {
+                    "properties": {
+                      "displayName": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "message": {
+                    "properties": {
+                      "displayName": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "person": {
+                    "properties": {
+                      "upn": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "site": {
+                    "properties": {
+                      "displayName": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "timeZone": {
+              "default": null,
+              "description": "An IANA time zone identifier matching the user's current UTC offset (from the datetime provided), preferring the most populous zone for that offset (e.g., -04:00 → 'America/New_York', +08:00 → 'Asia/Shanghai'). Do not pass a raw offset or abbreviation. Omit if no offset is available; times will be returned in UTC.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "question"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "name": "call_function",
+        "inputSchema": {
+          "properties": {
+            "agentId": {
+              "default": null,
+              "description": "Optional agent ID to target a specific agent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "functionUrl": {
+              "description": "WorkIQ function path to call (e.g., /me/calendarView/delta, /me/reminderView(startDateTime='...',endDateTime='...')). Must be a relative path — do not include a base URL.",
+              "type": "string"
+            },
+            "jsonBody": {
+              "default": null,
+              "description": "OPTIONAL — structured parameters for a provider function. Available only when enabled for the caller. Supply as a JSON object or JSON-encoded string."
+            }
+          },
+          "required": [
+            "functionUrl"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "name": "create_entity",
+        "inputSchema": {
+          "properties": {
+            "agentId": {
+              "default": null,
+              "description": "Optional agent ID to target a specific agent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "jsonBody": {
+              "description": "JSON body for the new entity, supplied as a JSON object (e.g., {\"subject\":\"Hi\"}) or a JSON-encoded string"
+            },
+            "parentUrl": {
+              "description": "WorkIQ parent collection path to POST to (e.g., /me/messages, /me/events). Must be a relative path — do not include a base URL.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "parentUrl",
+            "jsonBody"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "name": "delete_entity",
+        "inputSchema": {
+          "properties": {
+            "agentId": {
+              "default": null,
+              "description": "Optional agent ID to target a specific agent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "entityUrl": {
+              "description": "WorkIQ entity path to delete (e.g., /me/messages/{id}, /me/events/{id}). Must be a relative path — do not include a base URL.",
+              "type": "string"
+            },
+            "headers": {
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "default": null,
+              "description": "Optional HTTP request headers. If the operation's schema declares an `If-Match` header parameter, you MUST set it to the `@odata.etag` value from the latest read of the same entity.",
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "entityUrl"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "name": "discover",
+        "inputSchema": {
+          "properties": {
+            "intent": {
+              "description": "Natural-language description of the desired outcome.",
+              "type": "string"
+            },
+            "top": {
+              "default": 10,
+              "description": "Maximum number of entries to return, from 1 through 20.",
+              "type": "integer"
+            },
+            "types": {
+              "default": null,
+              "description": "Optional artifact media types to include: application/agent-skills+zip, application/agent-plugins+zip, application/mcp-server-card+json, or application/vnd.microsoft.agent-instructions+json. Omit for all supported types.",
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "intent"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "name": "do_action",
+        "inputSchema": {
+          "properties": {
+            "actionUrl": {
+              "description": "WorkIQ action path to invoke (e.g., /me/sendMail, /me/messages/{id}/copy, /me/drive/items/{id}/copy). Must be a relative path — do not include a base URL.",
+              "type": "string"
+            },
+            "agentId": {
+              "default": null,
+              "description": "Optional agent ID to target a specific agent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "jsonBody": {
+              "description": "OPTIONAL — some actions require a body (e.g., sendMail), others do not (e.g., /move, /copy). When provided, supply as a JSON object (e.g., {\"comment\":\"...\"}) or a JSON-encoded string."
+            }
+          },
+          "required": [
+            "actionUrl",
+            "jsonBody"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "name": "fetch",
+        "inputSchema": {
+          "properties": {
+            "agentId": {
+              "default": null,
+              "description": "Optional agent ID to target a specific agent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "entityUrls": {
+              "description": "List of WorkIQ entity paths to fetch (e.g., /me/messages, /me/events/{id}). Paths must be relative — do not include a base URL.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "query": {
+              "default": null,
+              "description": "Optional task context; a nonblank query opts eligible fetches into semantic inspection. Content-safety warnings apply with or without query; query never changes entity paths or authorization.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "entityUrls"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "name": "fetch_blob",
+        "inputSchema": {
+          "properties": {
+            "agentId": {
+              "default": null,
+              "description": "Optional agent ID to target a specific agent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "format": {
+              "default": null,
+              "description": "Optional. Forwarded as $format to convert the item on download (e.g. \"pdf\"); honored only on drive-content endpoints that accept it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "Relative WorkIQ path to the binary content, e.g. /me/photo/$value or /drives/{id}/items/{id}/content. Must be a relative path — do not include a base URL.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "name": "get_schema",
+        "inputSchema": {
+          "properties": {
+            "agentId": {
+              "default": null,
+              "description": "Optional agent ID to target a specific agent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "format": {
+              "default": null,
+              "description": "Schema output format: 'jsonschema', 'typescript', or 'cddl'. Defaults to 'cddl'.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "operationType": {
+              "default": null,
+              "description": "Operation type: 'fetch', 'create', 'update', 'action', or 'function'. Required.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "default": null,
+              "description": "Entity path (e.g., '/me/messages'). Use paths from prior fetch/ask/search_paths calls.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      {
+        "name": "list_agents",
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        }
+      },
+      {
+        "name": "retrieve",
+        "inputSchema": {
+          "properties": {
+            "agentId": {
+              "default": "bizchat-as-gpt-scenario",
+              "description": "Agent ID to target a specific agent. Defaults to 'bizchat-as-gpt-scenario'.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "capabilities": {
+              "default": null,
+              "description": "Optional capability allow-list for this retrieval request using the Declarative Agent capability shape. Cannot be combined with a non-default agent ID. Supported names are 'People', 'Meetings', 'OneDriveAndSharePoint', 'Email', 'TeamsMessages', 'Dataverse', and 'GraphConnectors', including their capability-specific scope fields. Omit it or pass an empty list to search all sources available to the selected agent. 'Dataverse' and 'GraphConnectors' cannot be combined with the 'grounding' strategy.",
+              "items": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "include_related_content": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "const": "People"
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "items_by_id": {
+                        "items": {
+                          "properties": {
+                            "id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "is_series": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "is_series"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "const": "Meetings"
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "items_by_sharepoint_ids": {
+                        "items": {
+                          "properties": {
+                            "list_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "part_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "part_type": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "search_associated_sites": {
+                              "type": [
+                                "boolean",
+                                "null"
+                              ]
+                            },
+                            "site_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "unique_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "web_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "items_by_url": {
+                        "items": {
+                          "properties": {
+                            "url": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "const": "OneDriveAndSharePoint"
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "folders": {
+                        "items": {
+                          "properties": {
+                            "folder_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "folder_id"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "group_mailboxes": {
+                        "items": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "const": "Email"
+                      },
+                      "shared_mailbox": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "name": {
+                        "const": "TeamsMessages"
+                      },
+                      "urls": {
+                        "items": {
+                          "properties": {
+                            "url": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "url"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "connections": {
+                        "items": {
+                          "properties": {
+                            "additional_search_terms": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "connection_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "items_by_container_name": {
+                              "items": {
+                                "properties": {
+                                  "container_name": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "container_name"
+                                ],
+                                "type": [
+                                  "object",
+                                  "null"
+                                ]
+                              },
+                              "type": [
+                                "array",
+                                "null"
+                              ]
+                            },
+                            "items_by_container_url": {
+                              "items": {
+                                "properties": {
+                                  "container_url": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "container_url"
+                                ],
+                                "type": [
+                                  "object",
+                                  "null"
+                                ]
+                              },
+                              "type": [
+                                "array",
+                                "null"
+                              ]
+                            },
+                            "items_by_external_id": {
+                              "items": {
+                                "properties": {
+                                  "item_id": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "item_id"
+                                ],
+                                "type": [
+                                  "object",
+                                  "null"
+                                ]
+                              },
+                              "type": [
+                                "array",
+                                "null"
+                              ]
+                            },
+                            "items_by_external_url": {
+                              "items": {
+                                "properties": {
+                                  "url": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "url"
+                                ],
+                                "type": [
+                                  "object",
+                                  "null"
+                                ]
+                              },
+                              "type": [
+                                "array",
+                                "null"
+                              ]
+                            },
+                            "items_by_path": {
+                              "items": {
+                                "properties": {
+                                  "path": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "path"
+                                ],
+                                "type": [
+                                  "object",
+                                  "null"
+                                ]
+                              },
+                              "type": [
+                                "array",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "connection_id"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "const": "GraphConnectors"
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "knowledge_sources": {
+                        "items": {
+                          "properties": {
+                            "host_name": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "skill": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "tables": {
+                              "items": {
+                                "properties": {
+                                  "table_name": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "type": [
+                                  "object",
+                                  "null"
+                                ]
+                              },
+                              "type": [
+                                "array",
+                                "null"
+                              ]
+                            }
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "const": "Dataverse"
+                      }
+                    }
+                  }
+                ],
+                "required": [
+                  "name"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "includeDeveloperCard": {
+              "default": false,
+              "description": "When true, requests orchestration diagnostics (agent metadata, tool invocation details, retrieval summary) from the backend. Defaults to false.",
+              "type": "boolean"
+            },
+            "query": {
+              "description": "Natural-language search query (non-empty).",
+              "type": "string"
+            },
+            "strategy": {
+              "default": null,
+              "description": "Retrieval strategy, chosen by where the data lives. 'grounding' (default) searches M365 indexed content only (SharePoint, OneDrive, Teams, Outlook) — use it when the request is fully satisfiable from the M365 index. 'copilot' searches M365 indexed content PLUS federated connectors, external data sources, and MCP tools — use it when data may live beyond the M365 index or the location is unknown. Any other value is rejected.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeZone": {
+              "default": null,
+              "description": "An IANA time zone identifier matching the user's current UTC offset (from the datetime provided), preferring the most populous zone for that offset (e.g., -04:00 → 'America/New_York', +08:00 → 'Asia/Shanghai'). Do not pass a raw offset or abbreviation. Omit if no offset is available; omitted, null, or empty values default to UTC when enable_retrieval_timezone is enabled.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "name": "search_paths",
+        "inputSchema": {
+          "properties": {
+            "query": {
+              "description": "Natural-language query describing the resource and action to discover, e.g. 'recent emails', 'reply to email', 'calendar events', 'channel members', or a path prefix like '/me/people'.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "name": "update_entity",
+        "inputSchema": {
+          "properties": {
+            "agentId": {
+              "default": null,
+              "description": "Optional agent ID to target a specific agent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "entityUrl": {
+              "description": "WorkIQ entity path to update (e.g., /me/messages/{id}, /me/events/{id}). Must be a relative path — do not include a base URL.",
+              "type": "string"
+            },
+            "headers": {
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "default": null,
+              "description": "Optional HTTP request headers. If the operation's schema declares an `If-Match` header parameter, you MUST set it to the `@odata.etag` value from the latest read of the same entity.",
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "jsonBody": {
+              "description": "JSON body for the update, supplied as a JSON object (e.g., {\"isRead\":true}) or a JSON-encoded string"
+            }
+          },
+          "required": [
+            "entityUrl",
+            "jsonBody"
+          ],
+          "type": "object"
+        }
+      }
+    ]
   }
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/sozercan/a365cli/internal/commands/w365"
 	"github.com/sozercan/a365cli/internal/commands/websearch"
 	"github.com/sozercan/a365cli/internal/commands/word"
+	"github.com/sozercan/a365cli/internal/commands/workiq"
 	"github.com/sozercan/a365cli/internal/config"
 	"github.com/sozercan/a365cli/internal/output"
 	"github.com/sozercan/a365cli/internal/version"
@@ -57,6 +58,7 @@ type CLI struct {
 	DASearch       dasearch.DASearchCmd             `cmd:"" help:"Declarative Agent search" name:"dasearch"`
 	Triggers       triggers.TriggersCmd             `cmd:"" help:"Event triggers and automation"`
 	W365           w365.W365Cmd                     `cmd:"" help:"Windows 365 for Agents sessions" name:"w365"`
+	WorkIQ         workiq.WorkIQCmd                 `cmd:"" help:"Work IQ: Copilot answers and Microsoft Graph access" name:"workiq"`
 
 	// Auth & utility
 	Auth       commands.AuthCmd       `cmd:"" help:"Authentication"`
@@ -152,6 +154,10 @@ func main() {
 	// For non-auth, non-completion, non-config commands, ensure authentication
 	cmd := kongCtx.Command()
 	authRequired := requiresAuth(cmd) || (cmd == "api servers" && cli.API.Servers.Probe)
+	// Raw explorer calls to Work IQ get their own token, like workiq commands.
+	if targetsWorkIQ(cmd, cli.API.Tools.Service, cli.API.Call.Service) {
+		authRequired = false
+	}
 	if err := prepareAuthenticatedCommand(ctx, authRequired, os.Getenv("A365_ENDPOINT"), endpointTenantID); err != nil {
 		output.PrintError("%v", err)
 		os.Exit(1)
@@ -196,6 +202,18 @@ func resolveOutputFormat(outputFlag string, jsonFlag, plainFlag bool) string {
 	return "table"
 }
 
+// targetsWorkIQ reports whether an api tools/call command addresses Work IQ,
+// which does not need the agent365 gateway sign-in.
+func targetsWorkIQ(cmd, toolsService, callService string) bool {
+	switch {
+	case strings.HasPrefix(cmd, "api tools "):
+		return config.ResolveServer(toolsService) == config.WorkIQServer
+	case strings.HasPrefix(cmd, "api call "):
+		return config.ResolveServer(callService) == config.WorkIQServer
+	}
+	return false
+}
+
 func requiresAuth(cmd string) bool {
 	return cmd != "auth login" &&
 		cmd != "auth status" &&
@@ -203,5 +221,6 @@ func requiresAuth(cmd string) bool {
 		cmd != "auth token" &&
 		cmd != "completion <shell>" &&
 		!strings.HasPrefix(cmd, "config ") &&
+		!strings.HasPrefix(cmd, "workiq ") &&
 		cmd != "api servers"
 }

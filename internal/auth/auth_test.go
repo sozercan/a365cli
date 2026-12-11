@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+	"github.com/sozercan/a365cli/internal/config"
 )
 
 func TestCredentialOptionsDisableAutomaticAuthentication(t *testing.T) {
@@ -84,7 +85,7 @@ func TestCacheAuthenticationRecordReturnsPersistenceError(t *testing.T) {
 	t.Setenv("HOME", homeFile)
 	t.Setenv("USERPROFILE", homeFile)
 
-	err := cacheAuthenticationRecord(&azidentity.AuthenticationRecord{})
+	err := cacheAuthenticationRecord(config.AuthRecordFile, &azidentity.AuthenticationRecord{})
 	if err == nil {
 		t.Fatal("expected auth-record persistence error")
 	}
