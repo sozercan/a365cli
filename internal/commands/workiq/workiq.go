@@ -1,16 +1,22 @@
 // Package workiq wraps the Work IQ MCP server: Microsoft 365 Copilot
-// (ask, retrieve, agents), generic entity operations on Microsoft Graph
+// (chat, retrieve, agents), generic entity operations on Microsoft Graph
 // paths, and runtime schema discovery.
 package workiq
 
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/sozercan/a365cli/internal/commands"
 	"github.com/sozercan/a365cli/internal/config"
+	"github.com/sozercan/a365cli/internal/mcp"
+	"github.com/sozercan/a365cli/internal/output"
 )
 
 func workIQEndpoint() string {
@@ -19,7 +25,7 @@ func workIQEndpoint() string {
 
 // WorkIQCmd groups Work IQ subcommands.
 type WorkIQCmd struct {
-	Ask      AskCmd      `cmd:"" help:"Ask Microsoft 365 Copilot (or an agent) a question"`
+	Chat     ChatCmd     `cmd:"" help:"Chat with Microsoft 365 Copilot (or an agent), or start an interactive prompt"`
 	Retrieve RetrieveCmd `cmd:"" help:"Retrieve grounding content with citations from Microsoft 365"`
 	Agents   AgentsCmd   `cmd:"" help:"List agents available to ask"`
 	Fetch    FetchCmd    `cmd:"" help:"Read one or more entities by Graph path"`
@@ -54,22 +60,62 @@ func jsonBody(raw string) (string, error) {
 
 // --- Copilot tools ---
 
-// AskCmd asks Microsoft 365 Copilot a question.
-type AskCmd struct {
-	Question     string   `arg:"" help:"Question to ask"`
-	Agent        string   `help:"Agent ID to route the question to (see agents)" optional:""`
-	Conversation string   `help:"Conversation ID to continue" optional:""`
-	FileURLs     []string `name:"file-url" help:"OneDrive or SharePoint file URL to use as context (repeatable)" optional:""`
-	TimeZone     string   `name:"timezone" help:"IANA time zone for times in the answer (default: UTC)" optional:""`
+// ChatCmd chats with Microsoft 365 Copilot through Work IQ's ask tool: one
+// question when a message is given, otherwise an interactive prompt.
+type ChatCmd struct {
+	Message        string   `arg:"" help:"Question to ask" optional:""`
+	ConversationID string   `name:"conversation-id" help:"Conversation ID for follow-up questions" optional:""`
+	Agent          string   `help:"Agent name or ID to route questions to (see agents)" optional:""`
+	FileURLs       []string `name:"file-url" help:"OneDrive or SharePoint file URL to use as context (repeatable)" optional:""`
+	TimeZone       string   `name:"timezone" help:"IANA time zone for times in answers (default: this machine's time zone)" optional:""`
 }
 
-func (c *AskCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{"question": c.Question}
+// chatRetryDelay is how long chat waits before resending a question the
+// server failed with a 5xx error.
+var chatRetryDelay = time.Second
+
+func (c *ChatCmd) Run(ctx *commands.Context) error {
+	question := strings.TrimSpace(c.Message)
+	if question == "" && !ctx.CanPrompt() {
+		return fmt.Errorf("question required in non-interactive mode")
+	}
+	if c.Agent != "" {
+		id, err := resolveAgent(ctx, c.Agent)
+		if err != nil {
+			return err
+		}
+		c.Agent = id
+	}
+	if c.TimeZone == "" {
+		c.TimeZone = localTimeZone()
+	}
+	if question != "" {
+		data, _, err := c.ask(ctx, question, c.ConversationID)
+		if err != nil {
+			return err
+		}
+		return printChatResponse(ctx, data)
+	}
+	return commands.RunChatLoop(os.Stdin, os.Stderr, c.ConversationID,
+		func(question, conversationID string) (map[string]any, string, error) {
+			return c.ask(ctx, question, conversationID)
+		},
+		func(data map[string]any) error { return printChatResponse(ctx, data) })
+}
+
+// ask sends one question and returns the response and its conversation ID.
+// A 5xx failure is retried once: asking has no side effects, and Work IQ
+// intermittently fails with "Unable to read response from downstream server".
+func (c *ChatCmd) ask(ctx *commands.Context, question, conversationID string) (map[string]any, string, error) {
+	stopSpinner := commands.StartSpinner(ctx)
+	defer stopSpinner()
+
+	args := map[string]any{"question": question}
 	if c.Agent != "" {
 		args["agentId"] = c.Agent
 	}
-	if c.Conversation != "" {
-		args["conversationId"] = c.Conversation
+	if conversationID != "" {
+		args["conversationId"] = conversationID
 	}
 	if len(c.FileURLs) > 0 {
 		args["fileUrls"] = c.FileURLs
@@ -77,11 +123,126 @@ func (c *AskCmd) Run(ctx *commands.Context) error {
 	if c.TimeZone != "" {
 		args["timeZone"] = c.TimeZone
 	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "ask", "ask", args)
-	if err != nil {
-		return err
+	data, err := ctx.CallToolData(workIQEndpoint(), "ask", "chat", args)
+	var httpErr *mcp.HTTPStatusError
+	if errors.As(err, &httpErr) && httpErr.StatusCode >= 500 {
+		if ctx.Verbose {
+			fmt.Fprintf(os.Stderr, "--- Work IQ returned HTTP %d; retrying after %v\n", httpErr.StatusCode, chatRetryDelay)
+		}
+		select {
+		case <-ctx.Ctx.Done():
+			return nil, "", ctx.Ctx.Err()
+		case <-time.After(chatRetryDelay):
+		}
+		data, err = ctx.CallToolData(workIQEndpoint(), "ask", "chat", args)
 	}
-	return ctx.Output.PrintItem(data)
+	if err != nil {
+		return nil, "", err
+	}
+	nextConversationID, _ := data["conversationId"].(string)
+	return data, nextConversationID, nil
+}
+
+// resolveAgent maps an agent name or ID to the ID Work IQ expects: an exact
+// ID, then a case-insensitive name, then a unique case-insensitive name prefix.
+func resolveAgent(ctx *commands.Context, query string) (string, error) {
+	data, err := ctx.CallToolData(workIQEndpoint(), "list_agents", "list agents", map[string]any{})
+	if err != nil {
+		return "", fmt.Errorf("resolve agent %q: %w", query, err)
+	}
+	return matchAgent(output.ToRows(data, "items"), query)
+}
+
+func matchAgent(rows []map[string]any, query string) (string, error) {
+	query = strings.TrimSpace(query)
+	type agent struct{ id, name string }
+	agents := make([]agent, 0, len(rows))
+	for _, row := range rows {
+		id, _ := row["agentId"].(string)
+		name, _ := row["name"].(string)
+		if id = strings.TrimSpace(id); id != "" {
+			agents = append(agents, agent{id, strings.TrimSpace(name)})
+		}
+	}
+	for _, a := range agents {
+		if a.id == query {
+			return a.id, nil
+		}
+	}
+	lower := strings.ToLower(query)
+	for _, prefix := range []bool{false, true} {
+		var matches []agent
+		for _, a := range agents {
+			name := strings.ToLower(a.name)
+			if name == lower || (prefix && strings.HasPrefix(name, lower)) {
+				matches = append(matches, a)
+			}
+		}
+		switch {
+		case len(matches) == 1:
+			return matches[0].id, nil
+		case len(matches) > 1:
+			names := make([]string, len(matches))
+			for i, a := range matches {
+				names[i] = fmt.Sprintf("%s (%s)", a.name, a.id)
+			}
+			return "", fmt.Errorf("agent %q is ambiguous: %s; pass an agent ID", query, strings.Join(names, ", "))
+		}
+	}
+	names := make([]string, len(agents))
+	for i, a := range agents {
+		names[i] = a.name
+	}
+	sort.Strings(names)
+	return "", fmt.Errorf("unknown agent %q; available: %s (see 'a365 workiq agents')", query, strings.Join(names, ", "))
+}
+
+// localTimeZone returns this machine's IANA time zone, from $TZ or the
+// /etc/localtime link, or "" (the server then answers in UTC) when it cannot
+// be determined, as on Windows.
+func localTimeZone() string {
+	name := strings.TrimPrefix(os.Getenv("TZ"), ":")
+	if name == "" {
+		target, err := os.Readlink("/etc/localtime")
+		if err != nil {
+			return ""
+		}
+		_, name, _ = strings.Cut(target, "zoneinfo/")
+	}
+	if name == "" || name == "Local" || strings.HasPrefix(name, "/") {
+		return ""
+	}
+	if _, err := time.LoadLocation(name); err != nil {
+		return ""
+	}
+	return name
+}
+
+// chatBookkeepingKeys are response fields the human view leaves out: the
+// conversation ID (carried between turns), the sensitivity label, and the
+// reference map (the answer already links its citations inline).
+var chatBookkeepingKeys = []string{"answer", "conversationId", "sensitivityLabel", "application/vnd.ms-workiq.reference"}
+
+// printChatResponse prints the full payload as JSON, otherwise the answer
+// followed by any fields the human view does not already account for.
+func printChatResponse(ctx *commands.Context, data map[string]any) error {
+	answer, _ := data["answer"].(string)
+	if ctx.Output.Format == output.FormatJSON || strings.TrimSpace(answer) == "" {
+		return ctx.Output.PrintItem(data)
+	}
+	ctx.PrintChatAnswer("Copilot", answer)
+	meta := make(map[string]any, len(data))
+	for k, v := range data {
+		meta[k] = v
+	}
+	for _, k := range chatBookkeepingKeys {
+		delete(meta, k)
+	}
+	if len(meta) > 0 {
+		fmt.Fprintln(ctx.Output.Writer)
+		output.RenderKeyValue(ctx.Output.Writer, meta)
+	}
+	return nil
 }
 
 // RetrieveCmd retrieves grounding content.
@@ -90,7 +251,7 @@ type RetrieveCmd struct {
 	Agent    string   `help:"Agent ID to retrieve with" optional:""`
 	Strategy string   `help:"grounding (default; M365 index only) or copilot (adds connectors, Dataverse, and external sources)" enum:"grounding,copilot," default:""`
 	Sources  []string `name:"source" help:"Limit to sources: People, Meetings, OneDriveAndSharePoint, Email, TeamsMessages, GraphConnectors, Dataverse (repeatable)" enum:"People,Meetings,OneDriveAndSharePoint,Email,TeamsMessages,GraphConnectors,Dataverse" optional:""`
-	TimeZone string   `name:"timezone" help:"IANA time zone for dates in the results (default: UTC)" optional:""`
+	TimeZone string   `name:"timezone" help:"IANA time zone for dates in the results (default: this machine's time zone)" optional:""`
 }
 
 // defaultAgentID is the built-in Microsoft 365 Copilot agent.
@@ -104,6 +265,9 @@ func retrieveArgs(c RetrieveCmd) (map[string]any, error) {
 	args := map[string]any{"query": c.Query}
 	if c.Agent != "" {
 		args["agentId"] = c.Agent
+	}
+	if c.TimeZone == "" {
+		c.TimeZone = localTimeZone()
 	}
 	if c.TimeZone != "" {
 		args["timeZone"] = c.TimeZone

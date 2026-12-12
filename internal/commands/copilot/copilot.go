@@ -1,13 +1,11 @@
 package copilot
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sozercan/a365cli/internal/commands"
@@ -75,57 +73,16 @@ func runChat(ctx *commands.Context, message, conversationID, agentSelector strin
 }
 
 func runInteractiveLoop(ctx *commands.Context, input io.Reader, promptWriter io.Writer, conversationID, agentSelector string, enableWebSearch bool) error {
-	reader := bufio.NewReader(input)
-	currentConversationID := conversationID
-
-	for {
-		fmt.Fprint(promptWriter, "> ")
-
-		line, err := reader.ReadString('\n')
-		eof := errors.Is(err, io.EOF)
-		if err != nil && !eof {
-			return fmt.Errorf("read question: %w", err)
-		}
-		if eof && line == "" {
-			return nil
-		}
-
-		question := strings.TrimSpace(line)
-		if question == "" {
-			if eof {
-				return nil
-			}
-			continue
-		}
-		if isExitCommand(question) {
-			return nil
-		}
-
-		data, nextConversationID, askErr := callCopilot(ctx, question, currentConversationID, agentSelector, enableWebSearch)
-		if askErr != nil {
-			fmt.Fprintf(promptWriter, "Error: %v\n", askErr)
-			if eof {
-				return askErr
-			}
-			continue
-		}
-
-		if err := printCopilotResponse(ctx, data); err != nil {
-			return err
-		}
-
-		if nextConversationID != "" {
-			currentConversationID = nextConversationID
-		}
-
-		if eof {
-			return nil
-		}
+	ask := func(question, conversationID string) (map[string]any, string, error) {
+		return callCopilot(ctx, question, conversationID, agentSelector, enableWebSearch)
 	}
+	return commands.RunChatLoop(input, promptWriter, conversationID, ask, func(data map[string]any) error {
+		return printCopilotResponse(ctx, data)
+	})
 }
 
 func callCopilot(ctx *commands.Context, message, conversationID, agentSelector string, enableWebSearch bool) (map[string]any, string, error) {
-	stopSpinner := startCopilotSpinner(ctx)
+	stopSpinner := commands.StartSpinner(ctx)
 	defer stopSpinner()
 
 	args := map[string]any{
@@ -187,11 +144,7 @@ func printCopilotResponse(ctx *commands.Context, data map[string]any) error {
 		return ctx.Output.PrintItem(data)
 	}
 
-	if ctx.NoInput {
-		fmt.Fprintln(ctx.Output.Writer, message)
-	} else {
-		fmt.Fprintln(ctx.Output.Writer, "Copilot:", message)
-	}
+	ctx.PrintChatAnswer("Copilot", message)
 
 	meta := cloneMap(data)
 	if messageKey != "" {
@@ -337,79 +290,4 @@ func isConversationPayload(data map[string]any) bool {
 	_, hasMessages := data["messages"]
 	_, hasID := data["id"]
 	return hasMessages && hasID
-}
-
-func isExitCommand(question string) bool {
-	switch strings.ToLower(strings.TrimSpace(question)) {
-	case "exit", "quit", ":q", "/exit", "/quit":
-		return true
-	default:
-		return false
-	}
-}
-
-func startCopilotSpinner(ctx *commands.Context) func() {
-	if ctx.Verbose || !stderrIsTerminal() {
-		return func() {}
-	}
-
-	const (
-		label      = "Thinking..."
-		startDelay = 200 * time.Millisecond
-		frameDelay = 120 * time.Millisecond
-	)
-
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	var once sync.Once
-
-	go func() {
-		defer close(done)
-
-		timer := time.NewTimer(startDelay)
-		defer timer.Stop()
-
-		select {
-		case <-stop:
-			return
-		case <-timer.C:
-		}
-
-		frames := []string{"|", "/", "-", "\\"}
-		ticker := time.NewTicker(frameDelay)
-		defer ticker.Stop()
-
-		render := func(frame string) {
-			fmt.Fprintf(os.Stderr, "\r%s %s", frame, label)
-		}
-
-		frameIndex := 0
-		render(frames[frameIndex])
-
-		for {
-			select {
-			case <-stop:
-				fmt.Fprintf(os.Stderr, "\r%s\r", strings.Repeat(" ", len(label)+2))
-				return
-			case <-ticker.C:
-				frameIndex = (frameIndex + 1) % len(frames)
-				render(frames[frameIndex])
-			}
-		}
-	}()
-
-	return func() {
-		once.Do(func() {
-			close(stop)
-			<-done
-		})
-	}
-}
-
-func stderrIsTerminal() bool {
-	fi, err := os.Stderr.Stat()
-	if err != nil {
-		return false
-	}
-	return fi.Mode()&os.ModeCharDevice != 0
 }
