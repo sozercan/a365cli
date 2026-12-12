@@ -2,10 +2,14 @@ package workiq
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sozercan/a365cli/internal/commands"
 	"github.com/sozercan/a365cli/internal/output"
@@ -193,5 +197,76 @@ func TestChatRequiresMessageWithoutPrompt(t *testing.T) {
 	ctx.NoInput = true
 	if err := (&ChatCmd{}).Run(ctx); err == nil || !strings.Contains(err.Error(), "question required") {
 		t.Fatalf("err = %v, want a question-required error", err)
+	}
+}
+
+func TestMatchAgent(t *testing.T) {
+	rows := []map[string]any{
+		{"agentId": "bizchat-as-gpt-scenario", "name": "Microsoft Copilot"},
+		{"agentId": "P_1.declarativeAgent", "name": "Writing Coach"},
+		{"agentId": "P_2.declarativeAgent", "name": "Idea Coach"},
+		{"agentId": "T_3.declarativeAgent", "name": "ExpenseGo "},
+	}
+	for query, want := range map[string]string{
+		"P_2.declarativeAgent": "P_2.declarativeAgent",
+		"writing coach":        "P_1.declarativeAgent",
+		"expensego":            "T_3.declarativeAgent",
+		"Idea":                 "P_2.declarativeAgent",
+	} {
+		if got, err := matchAgent(rows, query); err != nil || got != want {
+			t.Errorf("matchAgent(%q) = %q, %v; want %q", query, got, err, want)
+		}
+	}
+	if _, err := matchAgent(rows, "Researcher"); err == nil || !strings.Contains(err.Error(), "Writing Coach") {
+		t.Errorf("unknown agent: err = %v, want the available names", err)
+	}
+	rows = append(rows, map[string]any{"agentId": "P_4.declarativeAgent", "name": "Writing Coach"})
+	if _, err := matchAgent(rows, "Writing Coach"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Errorf("duplicate name: err = %v, want an ambiguity error", err)
+	}
+}
+
+func TestLocalTimeZoneFromTZ(t *testing.T) {
+	t.Setenv("TZ", "America/Los_Angeles")
+	if got := localTimeZone(); got != "America/Los_Angeles" {
+		t.Errorf("localTimeZone() = %q, want America/Los_Angeles", got)
+	}
+	t.Setenv("TZ", "PST8PDT,M3.2.0,M11.1.0")
+	if got := localTimeZone(); got != "" {
+		t.Errorf("localTimeZone() = %q for a POSIX rule, want empty (server defaults to UTC)", got)
+	}
+}
+
+// A 5xx from Work IQ is retried once.
+func TestChatRetriesServerError(t *testing.T) {
+	ctx, buf := testutil.SetupTestServer(t, nil)
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     int    `json:"id"`
+			Method string `json:"method"`
+		}
+		json.NewDecoder(r.Body).Decode(&req) //nolint:errcheck
+		var result any = map[string]any{"protocolVersion": "2024-11-05", "serverInfo": map[string]any{"name": "test", "version": "1"}}
+		if req.Method == "tools/call" {
+			if calls++; calls == 1 {
+				http.Error(w, `{"error":{"message":"Unable to read response from downstream server."}}`, http.StatusInternalServerError)
+				return
+			}
+			result = map[string]any{"content": []map[string]any{{"type": "text", "text": `{"answer":"hi","conversationId":"c1"}`}}}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "event: message\ndata: %s\n\n", testutil.MustJSON(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result}))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("A365_WORKIQ_ENDPOINT", server.URL+"/")
+	chatRetryDelay = 0
+	t.Cleanup(func() { chatRetryDelay = time.Second })
+
+	if err := (&ChatCmd{Message: "hello"}).Run(ctx); err != nil {
+		t.Fatalf("Run() error: %v", err)
+	}
+	if calls != 2 || !strings.Contains(buf.String(), `"answer": "hi"`) {
+		t.Errorf("calls = %d, output = %s; want one retry and the answer", calls, buf.String())
 	}
 }

@@ -371,7 +371,7 @@ func (c *Client) doRequest(ctx context.Context, rpcReq JSONRPCRequest) (*JSONRPC
 
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(bodyBytes))
+		return nil, &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(bodyBytes)}
 	}
 
 	contentType := resp.Header.Get("Content-Type")
@@ -412,6 +412,16 @@ func isRetryableStatus(code int, idempotent bool) bool {
 		return idempotent
 	}
 	return false
+}
+
+// HTTPStatusError reports a non-200 response from the MCP server.
+type HTTPStatusError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Body)
 }
 
 // isRetryableNetworkError reports whether a transport error permits a retry.
