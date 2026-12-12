@@ -330,11 +330,6 @@ func TestPrintCopilotResponse_NoInputOmitsChatPrefix(t *testing.T) {
 	}
 }
 
-func TestStartCopilotSpinner_DisabledInVerboseMode(t *testing.T) {
-	stop := startCopilotSpinner(&commands.Context{Verbose: true})
-	stop()
-}
-
 func TestPrintCopilotResponse_ConversationPayload(t *testing.T) {
 	var buf bytes.Buffer
 	ctx := &commands.Context{

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/commands"
+	"github.com/sozercan/a365cli/internal/output"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
 
@@ -155,5 +156,42 @@ func TestDiscoverRejectsOutOfRangeMax(t *testing.T) {
 		if err := (&DiscoverCmd{Intent: "x", Max: max}).Run(ctx); err == nil || !strings.Contains(err.Error(), "between 1 and 20") {
 			t.Errorf("--max %d: err = %v, want a range error", max, err)
 		}
+	}
+}
+
+// The human view of chat shows only the answer; JSON keeps the full payload,
+// conversation ID included, for scripts that continue the conversation.
+func TestChatPrintsAnswerOnly(t *testing.T) {
+	resp := `{"answer":"See [1](https://example.com/doc#ab12)","conversationId":"conv-1",` +
+		`"sensitivityLabel":{"displayName":"Confidential"},` +
+		`"application/vnd.ms-workiq.reference":{"ab12":{"targetLink":"https://example.com/doc"}}}`
+
+	ctx, buf := testutil.SetupTestServer(t, map[string]string{"ask": resp})
+	ctx.Output.Format = output.FormatHuman
+	if err := (&ChatCmd{Message: "what changed?"}).Run(ctx); err != nil {
+		t.Fatalf("Run() error: %v", err)
+	}
+	if got, want := buf.String(), "Copilot: See [1](https://example.com/doc#ab12)\n"; got != want {
+		t.Errorf("human output = %q, want %q", got, want)
+	}
+
+	ctx, buf = testutil.SetupTestServer(t, map[string]string{"ask": resp})
+	if err := (&ChatCmd{Message: "what changed?"}).Run(ctx); err != nil {
+		t.Fatalf("Run() error: %v", err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
+		t.Fatalf("output is not valid JSON: %v\n%s", err, buf.String())
+	}
+	if result["conversationId"] != "conv-1" || result["sensitivityLabel"] == nil {
+		t.Errorf("JSON output = %v, want the full payload", result)
+	}
+}
+
+func TestChatRequiresMessageWithoutPrompt(t *testing.T) {
+	ctx, _ := testutil.SetupTestServer(t, nil)
+	ctx.NoInput = true
+	if err := (&ChatCmd{}).Run(ctx); err == nil || !strings.Contains(err.Error(), "question required") {
+		t.Fatalf("err = %v, want a question-required error", err)
 	}
 }

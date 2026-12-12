@@ -1,5 +1,5 @@
 // Package workiq wraps the Work IQ MCP server: Microsoft 365 Copilot
-// (ask, retrieve, agents), generic entity operations on Microsoft Graph
+// (chat, retrieve, agents), generic entity operations on Microsoft Graph
 // paths, and runtime schema discovery.
 package workiq
 
@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/sozercan/a365cli/internal/commands"
 	"github.com/sozercan/a365cli/internal/config"
+	"github.com/sozercan/a365cli/internal/output"
 )
 
 func workIQEndpoint() string {
@@ -19,7 +21,7 @@ func workIQEndpoint() string {
 
 // WorkIQCmd groups Work IQ subcommands.
 type WorkIQCmd struct {
-	Ask      AskCmd      `cmd:"" help:"Ask Microsoft 365 Copilot (or an agent) a question"`
+	Chat     ChatCmd     `cmd:"" help:"Chat with Microsoft 365 Copilot (or an agent), or start an interactive prompt"`
 	Retrieve RetrieveCmd `cmd:"" help:"Retrieve grounding content with citations from Microsoft 365"`
 	Agents   AgentsCmd   `cmd:"" help:"List agents available to ask"`
 	Fetch    FetchCmd    `cmd:"" help:"Read one or more entities by Graph path"`
@@ -54,22 +56,46 @@ func jsonBody(raw string) (string, error) {
 
 // --- Copilot tools ---
 
-// AskCmd asks Microsoft 365 Copilot a question.
-type AskCmd struct {
-	Question     string   `arg:"" help:"Question to ask"`
-	Agent        string   `help:"Agent ID to route the question to (see agents)" optional:""`
-	Conversation string   `help:"Conversation ID to continue" optional:""`
-	FileURLs     []string `name:"file-url" help:"OneDrive or SharePoint file URL to use as context (repeatable)" optional:""`
-	TimeZone     string   `name:"timezone" help:"IANA time zone for times in the answer (default: UTC)" optional:""`
+// ChatCmd chats with Microsoft 365 Copilot through Work IQ's ask tool: one
+// question when a message is given, otherwise an interactive prompt.
+type ChatCmd struct {
+	Message        string   `arg:"" help:"Question to ask" optional:""`
+	ConversationID string   `name:"conversation-id" help:"Conversation ID for follow-up questions" optional:""`
+	Agent          string   `help:"Agent ID to route questions to (see agents)" optional:""`
+	FileURLs       []string `name:"file-url" help:"OneDrive or SharePoint file URL to use as context (repeatable)" optional:""`
+	TimeZone       string   `name:"timezone" help:"IANA time zone for times in answers (default: UTC)" optional:""`
 }
 
-func (c *AskCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{"question": c.Question}
+func (c *ChatCmd) Run(ctx *commands.Context) error {
+	question := strings.TrimSpace(c.Message)
+	if question != "" {
+		data, _, err := c.ask(ctx, question, c.ConversationID)
+		if err != nil {
+			return err
+		}
+		return printChatResponse(ctx, data)
+	}
+	if !ctx.CanPrompt() {
+		return fmt.Errorf("question required in non-interactive mode")
+	}
+	return commands.RunChatLoop(os.Stdin, os.Stderr, c.ConversationID,
+		func(question, conversationID string) (map[string]any, string, error) {
+			return c.ask(ctx, question, conversationID)
+		},
+		func(data map[string]any) error { return printChatResponse(ctx, data) })
+}
+
+// ask sends one question and returns the response and its conversation ID.
+func (c *ChatCmd) ask(ctx *commands.Context, question, conversationID string) (map[string]any, string, error) {
+	stopSpinner := commands.StartSpinner(ctx)
+	defer stopSpinner()
+
+	args := map[string]any{"question": question}
 	if c.Agent != "" {
 		args["agentId"] = c.Agent
 	}
-	if c.Conversation != "" {
-		args["conversationId"] = c.Conversation
+	if conversationID != "" {
+		args["conversationId"] = conversationID
 	}
 	if len(c.FileURLs) > 0 {
 		args["fileUrls"] = c.FileURLs
@@ -77,11 +103,39 @@ func (c *AskCmd) Run(ctx *commands.Context) error {
 	if c.TimeZone != "" {
 		args["timeZone"] = c.TimeZone
 	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "ask", "ask", args)
+	data, err := ctx.CallToolData(workIQEndpoint(), "ask", "chat", args)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	return ctx.Output.PrintItem(data)
+	nextConversationID, _ := data["conversationId"].(string)
+	return data, nextConversationID, nil
+}
+
+// chatBookkeepingKeys are response fields the human view leaves out: the
+// conversation ID (carried between turns), the sensitivity label, and the
+// reference map (the answer already links its citations inline).
+var chatBookkeepingKeys = []string{"answer", "conversationId", "sensitivityLabel", "application/vnd.ms-workiq.reference"}
+
+// printChatResponse prints the full payload as JSON, otherwise the answer
+// followed by any fields the human view does not already account for.
+func printChatResponse(ctx *commands.Context, data map[string]any) error {
+	answer, _ := data["answer"].(string)
+	if ctx.Output.Format == output.FormatJSON || strings.TrimSpace(answer) == "" {
+		return ctx.Output.PrintItem(data)
+	}
+	ctx.PrintChatAnswer("Copilot", answer)
+	meta := make(map[string]any, len(data))
+	for k, v := range data {
+		meta[k] = v
+	}
+	for _, k := range chatBookkeepingKeys {
+		delete(meta, k)
+	}
+	if len(meta) > 0 {
+		fmt.Fprintln(ctx.Output.Writer)
+		output.RenderKeyValue(ctx.Output.Writer, meta)
+	}
+	return nil
 }
 
 // RetrieveCmd retrieves grounding content.
