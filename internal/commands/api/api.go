@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/sozercan/a365cli/internal/commands"
 	"github.com/sozercan/a365cli/internal/config"
@@ -52,9 +53,46 @@ func listTools(ctx *commands.Context, endpoint string) ([]mcp.ToolInfo, error) {
 	return resp.Result.Tools, nil
 }
 
+type serviceTools struct {
+	tools []mcp.ToolInfo
+	err   error
+}
+
+// listServiceTools fetches each endpoint once, retaining input order and
+// per-service failures. Resolve all names before starting any requests.
+func listServiceTools(ctx *commands.Context, services []string) ([]*serviceTools, error) {
+	results := make([]*serviceTools, len(services))
+	byEndpoint := make(map[string]*serviceTools)
+	for i, service := range services {
+		_, endpoint, err := resolveEndpoint(service)
+		if err != nil {
+			return nil, err
+		}
+		if byEndpoint[endpoint] == nil {
+			byEndpoint[endpoint] = &serviceTools{}
+		}
+		results[i] = byEndpoint[endpoint]
+	}
+
+	// Cover the 25 configured services in two waves without unbounded
+	// fan-out for larger custom catalogs.
+	const maxConcurrent = 13
+	slots := make(chan struct{}, maxConcurrent)
+	var wg sync.WaitGroup
+	for endpoint, result := range byEndpoint {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			result.tools, result.err = listTools(ctx, endpoint)
+		})
+	}
+	wg.Wait()
+	return results, nil
+}
+
 // APIServersCmd lists all known MCP servers and probes for tool counts.
 type APIServersCmd struct {
-	Probe bool `help:"Connect to each server and count tools (slow)" default:"false"`
+	Probe bool `help:"Connect to each server and count tools" default:"false"`
 }
 
 func (c *APIServersCmd) Run(ctx *commands.Context) error {
@@ -82,11 +120,13 @@ func (c *APIServersCmd) Run(ctx *commands.Context) error {
 		return ctx.Output.PrintList("servers", output.APIServerColumns, rows)
 	}
 
-	// Probe each server for tool counts. Sequential on purpose: the MCP
-	// session cache is a shared file without locking.
+	results, err := listServiceTools(ctx, names)
+	if err != nil {
+		return err
+	}
 	rows := make([]map[string]any, 0, len(names))
-	for _, name := range names {
-		tools, err := listTools(ctx, config.Endpoint(name))
+	for i, name := range names {
+		tools, err := results[i].tools, results[i].err
 		status := "ok"
 		switch {
 		case err != nil:

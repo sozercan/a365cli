@@ -53,19 +53,19 @@ func (c *APICoverageCmd) Run(ctx *commands.Context) error {
 		sort.Strings(services)
 	}
 
+	results, err := listServiceTools(ctx, services)
+	if err != nil {
+		return err
+	}
 	var rows []map[string]any
 	updated := 0
-	for _, service := range services {
-		server, endpoint, err := resolveEndpoint(service)
-		if err != nil {
-			return err
-		}
-		live, err := listTools(ctx, endpoint)
-		if err != nil {
-			rows = append(rows, coverageRow(service, "", "unreachable", err.Error()))
+	for i, service := range services {
+		result := results[i]
+		if result.err != nil {
+			rows = append(rows, coverageRow(service, "", "unreachable", result.err.Error()))
 			continue
 		}
-		current := mcp.NewSnapshotServer(server, live)
+		current := mcp.NewSnapshotServer(config.ResolveServer(service), result.tools)
 		rows = append(rows, diffSnapshot(service, snap[service], current)...)
 		if c.Write {
 			snap[service] = current

@@ -10,9 +10,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sozercan/a365cli/internal/commands"
+	"github.com/sozercan/a365cli/internal/config"
+	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/output"
 )
 
@@ -132,6 +136,66 @@ func TestIsDestructiveTool(t *testing.T) {
 	} {
 		if got := isDestructiveTool(name); got != want {
 			t.Errorf("isDestructiveTool(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// Hold the first initialize until another arrives, without relying on request timings.
+func TestServersProbeConcurrentAndOrdered(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var started atomic.Int32
+	overlap := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req mcp.JSONRPCRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "initialize" {
+			switch started.Add(1) {
+			case 1:
+				select {
+				case <-overlap:
+				case <-time.After(3 * time.Second):
+					t.Error("no concurrent initialize")
+				}
+			case 2:
+				close(overlap)
+			}
+			w.Header().Set("Mcp-Session-Id", strings.Trim(r.URL.Path, "/"))
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{}}`, req.ID)
+	}))
+	defer server.Close()
+	t.Setenv("A365_ENDPOINT", server.URL+"/")
+	t.Setenv("A365_WORKIQ_ENDPOINT", server.URL+"/WorkIQ/")
+	token := func(context.Context) (string, error) { return "test", nil }
+	var buf bytes.Buffer
+	ctx := &commands.Context{
+		Ctx:                 t.Context(),
+		TokenProvider:       token,
+		WorkIQTokenProvider: token,
+		Output:              &output.Formatter{Format: output.FormatJSON, Writer: &buf},
+	}
+	if err := (&APIServersCmd{Probe: true}).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Servers []struct{ Service, Server, Status string }
+	}
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Servers) != len(config.Servers) {
+		t.Fatalf("got %d servers, want %d", len(got.Servers), len(config.Servers))
+	}
+	for i, row := range got.Servers {
+		if row.Server != config.Servers[row.Service] || row.Status != "no tools" || (i > 0 && row.Service <= got.Servers[i-1].Service) {
+			t.Errorf("unexpected probe row %d: %+v", i, row)
+		}
+		if id, ok := mcp.LoadSession(config.Endpoint(row.Service)); !ok || id != row.Server {
+			t.Errorf("cached entry for %s = %q, want %q", row.Service, id, row.Server)
 		}
 	}
 }

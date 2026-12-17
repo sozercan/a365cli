@@ -335,7 +335,10 @@ func TestValidateDryRun_ValidArgs(t *testing.T) {
 }
 
 func TestValidateDryRun_InvalidArgs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	schemas := []mcp.ToolInfo{
+		// An unrelated invalid schema must not cause validation to be skipped.
+		{Name: "Unrelated", InputSchema: map[string]any{"type": "invalid"}},
 		{
 			Name: "SendMessage",
 			InputSchema: map[string]any{
@@ -399,5 +402,20 @@ func TestValidateDryRun_ServerUnreachable(t *testing.T) {
 	}
 	if !strings.Contains(out, "Validation skipped") {
 		t.Error("expected validation skipped warning")
+	}
+}
+
+func BenchmarkValidateDryRunArgs(b *testing.B) {
+	snap, err := mcp.LoadSnapshot(snapshotPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	tools := snap["teams"].Tools
+	args := map[string]any{"chatId": "abc"}
+	b.ReportAllocs()
+	for b.Loop() {
+		if result := validateDryRunArgs(tools, "DeleteChat", args); result == nil || !result.Valid {
+			b.Fatalf("unexpected validation result: %+v", result)
+		}
 	}
 }

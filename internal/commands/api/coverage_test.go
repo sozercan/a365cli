@@ -83,7 +83,7 @@ func TestCoverageCompareReportsDriftWithoutWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = (&APICoverageCmd{Services: []string{"mail", "teams"}, Snapshot: path}).Run(ctx)
+	err = (&APICoverageCmd{Services: []string{"teams", "mail"}, Snapshot: path}).Run(ctx)
 	if err == nil || !strings.Contains(err.Error(), "difference") {
 		t.Fatalf("err = %v, want a drift error", err)
 	}
@@ -92,6 +92,9 @@ func TestCoverageCompareReportsDriftWithoutWriting(t *testing.T) {
 		t.Error("comparison modified the snapshot")
 	}
 	out := ctx.Output.Writer.(*bytes.Buffer).String()
+	if strings.Index(out, `"unreachable"`) > strings.Index(out, `"added"`) {
+		t.Errorf("expected teams changes before mail: %s", out)
+	}
 	for _, want := range []string{`"added"`, `"removed"`, `"unreachable"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %s change: %s", want, out)
