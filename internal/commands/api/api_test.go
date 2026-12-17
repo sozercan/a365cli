@@ -10,9 +10,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/sozercan/a365cli/internal/commands"
+	"github.com/sozercan/a365cli/internal/config"
+	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/output"
 )
 
@@ -134,4 +139,140 @@ func TestIsDestructiveTool(t *testing.T) {
 			t.Errorf("isDestructiveTool(%q) = %v, want %v", name, got, want)
 		}
 	}
+}
+
+// Hold the first initialize until another arrives, without relying on request timings.
+func TestServersProbeConcurrentAndOrdered(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var started atomic.Int32
+	overlap := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req mcp.JSONRPCRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "initialize" {
+			switch started.Add(1) {
+			case 1:
+				select {
+				case <-overlap:
+				case <-time.After(3 * time.Second):
+					t.Error("no concurrent initialize")
+				}
+			case 2:
+				close(overlap)
+			}
+			w.Header().Set("Mcp-Session-Id", strings.Trim(r.URL.Path, "/"))
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{}}`, req.ID)
+	}))
+	defer server.Close()
+	t.Setenv("A365_ENDPOINT", server.URL+"/")
+	t.Setenv("A365_WORKIQ_ENDPOINT", server.URL+"/WorkIQ/")
+	token := func(context.Context) (string, error) { return "test", nil }
+	var buf bytes.Buffer
+	ctx := &commands.Context{
+		Ctx:                 t.Context(),
+		TokenProvider:       token,
+		WorkIQTokenProvider: token,
+		Output:              &output.Formatter{Format: output.FormatJSON, Writer: &buf},
+	}
+	if err := (&APIServersCmd{Probe: true}).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Servers []struct{ Service, Server, Status string }
+	}
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Servers) != len(config.Servers) {
+		t.Fatalf("got %d servers, want %d", len(got.Servers), len(config.Servers))
+	}
+	for i, row := range got.Servers {
+		if row.Server != config.Servers[row.Service] || row.Status != "no tools" || (i > 0 && row.Service <= got.Servers[i-1].Service) {
+			t.Errorf("unexpected probe row %d: %+v", i, row)
+		}
+		if id, ok := mcp.LoadSession(config.Endpoint(row.Service)); !ok || id != row.Server {
+			t.Errorf("cached entry for %s = %q, want %q", row.Service, id, row.Server)
+		}
+	}
+}
+
+func TestListServiceToolsDeduplicatesEndpoints(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var mu sync.Mutex
+	lists := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req mcp.JSONRPCRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "tools/list" {
+			name := strings.Trim(r.URL.Path, "/")
+			mu.Lock()
+			lists[name]++
+			mu.Unlock()
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":%q}]}}`, req.ID, name)
+			return
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{}}`, req.ID)
+	}))
+	defer server.Close()
+	t.Setenv("A365_ENDPOINT", server.URL+"/")
+	ctx := &commands.Context{Ctx: t.Context(), TokenProvider: func(context.Context) (string, error) { return "test", nil }}
+	services := []string{"mail", "mcp_TeamsServer", "mcp_MailTools", "teams", "mail"}
+	results, err := listServiceTools(ctx, services)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != len(services) {
+		t.Fatalf("got %d results, want %d", len(results), len(services))
+	}
+	for i, service := range services {
+		result := results[i]
+		if result.err != nil || len(result.tools) != 1 || result.tools[0].Name != config.ResolveServer(service) {
+			t.Errorf("%s: tools = %v, err = %v", service, result.tools, result.err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lists) != 2 || lists["mcp_MailTools"] != 1 || lists["mcp_TeamsServer"] != 1 {
+		t.Errorf("tools/list calls = %v, want one per endpoint", lists)
+	}
+}
+
+func TestListServiceToolsConcurrencyLimit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("A365_ENDPOINT", "http://localhost/")
+	synctest.Test(t, func(t *testing.T) {
+		services := make([]string, 27)
+		for i := range services {
+			services[i] = fmt.Sprintf("mcp_Test%d", i)
+		}
+		var active, started atomic.Int32
+		ctx := &commands.Context{
+			Ctx: t.Context(),
+			TokenProvider: func(context.Context) (string, error) {
+				started.Add(1)
+				if n := active.Add(1); n > 13 {
+					t.Errorf("%d simultaneous probes, want at most 13", n)
+				}
+				// Virtual time advances only when all probes are blocked. Stop before HTTP.
+				time.Sleep(time.Second)
+				active.Add(-1)
+				return "", context.Canceled
+			},
+		}
+		if _, err := listServiceTools(ctx, services); err != nil {
+			t.Fatal(err)
+		}
+		if got := int(started.Load()); got != len(services) {
+			t.Errorf("started %d probes, want %d", got, len(services))
+		}
+	})
 }

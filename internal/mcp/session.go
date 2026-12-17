@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -12,6 +13,10 @@ const (
 	sessionFile = "sessions.json"
 	sessionTTL  = 30 * time.Minute
 )
+
+// Concurrent probes share one file. Hold the lock across each entire
+// read-modify-write, not across network requests or between CLI processes.
+var sessionMu sync.Mutex
 
 // sessionEntry is a single cached MCP session.
 type sessionEntry struct {
@@ -70,6 +75,9 @@ func saveAllSessions(sessions map[string]sessionEntry) error {
 // LoadSession returns a cached session ID for the given endpoint if it exists
 // and has not expired. Best-effort: errors are silently ignored.
 func LoadSession(endpoint string) (string, bool) {
+	sessionMu.Lock()
+	defer sessionMu.Unlock()
+
 	sessions, err := loadAllSessions()
 	if err != nil {
 		return "", false
@@ -90,6 +98,9 @@ func LoadSession(endpoint string) (string, bool) {
 // SaveSession caches a session ID for the given endpoint with a 30-minute TTL.
 // Best-effort: errors are silently ignored.
 func SaveSession(endpoint, sessionID string) {
+	sessionMu.Lock()
+	defer sessionMu.Unlock()
+
 	sessions, err := loadAllSessions()
 	if err != nil {
 		sessions = make(map[string]sessionEntry)
@@ -106,6 +117,12 @@ func SaveSession(endpoint, sessionID string) {
 // ClearSessions removes the session cache file entirely.
 // Best-effort: errors are silently ignored.
 func ClearSessions() {
+	sessionMu.Lock()
+	defer sessionMu.Unlock()
+	clearSessionsLocked()
+}
+
+func clearSessionsLocked() {
 	path, err := sessionCachePath()
 	if err != nil {
 		return
@@ -116,6 +133,9 @@ func ClearSessions() {
 // ClearSession removes the cached session for a single endpoint.
 // Best-effort: errors are silently ignored.
 func ClearSession(endpoint string) {
+	sessionMu.Lock()
+	defer sessionMu.Unlock()
+
 	sessions, err := loadAllSessions()
 	if err != nil {
 		return
@@ -125,7 +145,7 @@ func ClearSession(endpoint string) {
 	}
 	delete(sessions, endpoint)
 	if len(sessions) == 0 {
-		ClearSessions()
+		clearSessionsLocked()
 		return
 	}
 	_ = saveAllSessions(sessions)
@@ -135,6 +155,9 @@ func ClearSession(endpoint string) {
 // is valid. Returns nil if the session is expired or has no cached tools.
 // Best-effort: errors return nil.
 func LoadTools(endpoint string) []ToolInfo {
+	sessionMu.Lock()
+	defer sessionMu.Unlock()
+
 	sessions, err := loadAllSessions()
 	if err != nil {
 		return nil
@@ -152,6 +175,9 @@ func LoadTools(endpoint string) []ToolInfo {
 // If no session exists for the endpoint, this is a no-op.
 // Best-effort: errors are silently ignored.
 func SaveTools(endpoint string, tools []ToolInfo) {
+	sessionMu.Lock()
+	defer sessionMu.Unlock()
+
 	sessions, err := loadAllSessions()
 	if err != nil {
 		return

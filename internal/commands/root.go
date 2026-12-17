@@ -242,12 +242,26 @@ func (c *Context) ValidateDryRun(endpoint, toolName, action string, displayData,
 	client := c.NewMCPClient(endpoint)
 	if err := client.Initialize(c.Ctx); err == nil {
 		if tools, err := client.ListToolsCached(c.Ctx); err == nil {
-			if reg, err := mcp.NewSchemaRegistry(tools); err == nil {
-				result := reg.Validate(toolName, mcpArgs)
-				vr = &result
-			}
+			vr = validateDryRunArgs(tools, toolName, mcpArgs)
 		}
 	}
 
 	return c.Output.PrintDryRunValidated(action, displayData, vr)
+}
+
+// Compile only the requested tool's schema. An empty registry still reports
+// an unknown tool, while an unparseable selected schema skips validation.
+func validateDryRunArgs(tools []mcp.ToolInfo, toolName string, args map[string]any) *mcp.ValidationResult {
+	var selected []mcp.ToolInfo
+	for _, tool := range tools {
+		if tool.Name == toolName {
+			selected = append(selected, tool)
+		}
+	}
+	reg, err := mcp.NewSchemaRegistry(selected)
+	if err != nil {
+		return nil
+	}
+	result := reg.Validate(toolName, args)
+	return &result
 }
