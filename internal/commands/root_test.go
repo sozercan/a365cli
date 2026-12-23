@@ -423,7 +423,7 @@ func TestReadRefusesChanges(t *testing.T) {
 
 // ReadList turns a limit into as many pages as it takes.
 func TestReadListFollowsPages(t *testing.T) {
-	const total = 120
+	const total = 6000
 	var sizes []any
 	server := setupMockMCPCallServer(t, func(w http.ResponseWriter, reqID int, params toolCallParams) {
 		sizes = append(sizes, params.Arguments["top"])
@@ -454,7 +454,8 @@ func TestReadListFollowsPages(t *testing.T) {
 	}{
 		{limit: 20, wantRows: 20, wantCalls: 1, wantMore: true},
 		{limit: 75, wantRows: 75, wantCalls: 2, wantMore: true},
-		{limit: 500, wantRows: total, wantCalls: 3},
+		{limit: 5500, wantRows: 5500, wantCalls: 110, wantMore: true},
+		{limit: 9999, wantRows: total, wantCalls: 120},
 	} {
 		sizes = nil
 		args := map[string]any{"chatId": "c"}

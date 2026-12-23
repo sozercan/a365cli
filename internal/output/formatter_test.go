@@ -527,8 +527,15 @@ func TestPrintPageSaysThereIsMore(t *testing.T) {
 		t.Fatal(err)
 	}
 	var parsed map[string]any
-	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil || parsed["nextLink"] != "next-1" {
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil || parsed["nextLink"] != "next-1" || parsed["more"] != true {
 		t.Errorf("JSON = %s (err %v), want the nextLink", out.String(), err)
+	}
+	out.Reset()
+	if err := f.PrintPage("messages", columns, PageOf(map[string]any{"value": []any{map[string]any{}, map[string]any{}}}, "messages").Limit(1)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"more": true`) {
+		t.Errorf("JSON = %s, want it to say that rows were cut", out.String())
 	}
 
 	out.Reset()

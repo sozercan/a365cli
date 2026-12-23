@@ -42,6 +42,7 @@ func TestGatewayDiscoverURL(t *testing.T) {
 		"https://example.com/agents/servers":  "https://example.com/agents/discoverToolServers",
 		"https://example.com/agents/":         "https://example.com/agents/discoverToolServers",
 		"https://example.com/agents":          "https://example.com/agents/discoverToolServers",
+		"http://localhost:8080/servers/":      "http://localhost:8080/discoverToolServers",
 		"https://example.com/agents/servers/mcp_TeamsServer/": "",
 	}
 	for servers, want := range tests {

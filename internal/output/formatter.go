@@ -61,8 +61,9 @@ func (f *Formatter) PrintListFromData(entity string, columns []Column, data map[
 	return f.PrintPage(entity, columns, PageOf(data, entity).Limit(max))
 }
 
-// PrintPage prints a list response. JSON includes the cursor for the next page;
-// the other formats mention on stderr that there is more. A response with no
+// PrintPage prints a list response. If the list goes on, JSON says so in "more"
+// and includes the cursor for the next page if there is one; the other formats
+// mention it on stderr. A response with no
 // recognizable list is printed whole, so that nothing is lost.
 func (f *Formatter) PrintPage(entity string, columns []Column, page Page) error {
 	if page.Rows == nil {
@@ -70,6 +71,9 @@ func (f *Formatter) PrintPage(entity string, columns []Column, page Page) error 
 	}
 	if f.Format == FormatJSON {
 		out := map[string]any{entity: page.Rows}
+		if page.More() {
+			out["more"] = true
+		}
 		if page.Next != "" {
 			out["nextLink"] = page.Next
 		}

@@ -18,7 +18,7 @@ type LabelChange struct {
 func (l LabelChange) Operation(fileID string) (Operation, error) {
 	op := Operation{
 		Args:    map[string]any{"fileId": fileID, "sensitivityLabelId": string(l.LabelID)},
-		Preview: map[string]any{"fileId": fileID, "labelId": string(l.LabelID), "remove": l.Remove},
+		Preview: map[string]any{"fileId": fileID, "remove": l.Remove},
 	}
 	switch {
 	case l.Remove && l.LabelID != "":

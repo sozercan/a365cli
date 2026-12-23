@@ -525,6 +525,7 @@ func (c *SPLabelCmd) Run(ctx *commands.Context) error {
 	}
 	op.Service, op.Tool, op.Action = spService, "setSensitivityLabelOnFile", "sharepoint.label"
 	op.Args["documentLibraryId"], op.Preview["libraryId"] = c.LibraryID, c.LibraryID
+	op.Preview["labelId"] = string(c.LabelID)
 	return ctx.Execute(op)
 }
 

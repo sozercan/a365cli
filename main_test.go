@@ -64,6 +64,7 @@ func TestCommandsRequireTheirServicesSignIn(t *testing.T) {
 		{"teams", "list"},
 		{"teams", "list", "--dry-run"},
 		{"mail", "send-draft", "m"},
+		{"mail", "delete", "m"}, // before being asked to confirm
 		{"api", "servers", "--probe"},
 		{"api", "coverage", "mail"},
 	} {

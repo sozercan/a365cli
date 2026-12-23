@@ -215,13 +215,13 @@ Q4 Budget Review
 
 `--json` and `--plain` still work as shorthand.
 
-When a list goes on after the entries shown, table and TSV output say so on stderr, and JSON includes the server's `nextLink` if it gave one.
+When a list goes on after the entries shown, table and TSV output say so on stderr, and JSON has `"more": true`, with the server's `nextLink` if it gave one for the entries that follow.
 
 ## Safety
 
 All write operations support `--dry-run` with schema validation — arguments are validated against the server's published JSON Schema without executing the tool. Destructive operations prompt for confirmation (skip with `--force`, fail with `--no-input`). Besides deletions, that covers canceling a meeting and removing a license or a sensitivity label.
 
-An option given an empty value is never quietly ignored. Where empty is meaningful it is sent, so `mail update ID --subject ""` clears the subject. Where it is not, as for an ID, a URL, or an ETag, it is an error: `sp rm LIB ITEM --etag "$ETAG"` stops if `ETAG` is unset instead of deleting unconditionally.
+An option given an empty value is not quietly ignored. Where empty is meaningful it is sent, so `mail update ID --subject ""` clears the subject. Where it is not, as for an ID, a URL, or an ETag, it is an error: `sp rm LIB ITEM --etag "$ETAG"` stops if `ETAG` is unset instead of deleting unconditionally.
 
 ```bash
 # Preview without executing (validates args against server schema)

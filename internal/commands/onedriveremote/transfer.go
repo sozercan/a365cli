@@ -95,7 +95,7 @@ type ODRMvCmd struct {
 func (c *ODRMvCmd) Run(ctx *commands.Context) error {
 	if c.ETag == "" {
 		op := transferOperation(c.ItemID, c.DestFolderID, c.NewName)
-		op.Tool, op.Action = "moveFileOrFolderInMyOnedrive", "onedrive-remote.mv"
+		op.Tool, op.Action = "moveFileOrFolderInMyOnedrive", "onedrive-remote.move"
 		op.Summary = fmt.Sprintf("move %s to folder %s", c.ItemID, c.DestFolderID)
 		op.Done = "Move started"
 		return ctx.Execute(op)
@@ -114,9 +114,9 @@ func (c *ODRMvCmd) Run(ctx *commands.Context) error {
 		Action:  "onedrive-remote.mv",
 		Summary: fmt.Sprintf("move file %s to folder %s%s", c.ItemID, c.DestFolderID, commands.IfUnchanged(c.ETag)),
 		Preview: map[string]any{
-			"itemId":       c.ItemID,
-			"destFolderId": c.DestFolderID,
-			"etag":         string(c.ETag),
+			"fileId":            c.ItemID,
+			"newParentFolderId": c.DestFolderID,
+			"etag":              string(c.ETag),
 		},
 		Done: "File moved",
 	})

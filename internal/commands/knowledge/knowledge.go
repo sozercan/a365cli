@@ -3,8 +3,6 @@ package knowledge
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 
 	"github.com/sozercan/a365cli/internal/commands"
 	"github.com/sozercan/a365cli/internal/config"
@@ -84,7 +82,7 @@ func (c *KnowledgeConfigureCmd) Run(ctx *commands.Context) error {
 		Preview: map[string]any{
 			"consumerId":       c.ConsumerID,
 			"sourceType":       c.SourceType,
-			"configKeys":       slices.Sorted(maps.Keys(settings)),
+			"configKeys":       commands.SortedKeys(settings),
 			"display_name_len": len(c.DisplayName),
 			"description_len":  len(c.Description),
 		},

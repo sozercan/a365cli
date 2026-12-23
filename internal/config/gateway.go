@@ -41,9 +41,9 @@ func (g Gateway) DiscoverURL() (string, error) {
 	if g.ServersURL == "" {
 		return gatewayRoot + catalog, nil
 	}
-	root := strings.TrimSuffix(strings.TrimSuffix(g.ServersURL, "/"), "/servers")
-	if !strings.HasSuffix(root, "/agents") {
-		return "", errors.New("discover requires an agent365 gateway base URL ending in /agents/ or /agents/servers/")
+	root, isServers := strings.CutSuffix(strings.TrimSuffix(g.ServersURL, "/"), "/servers")
+	if !isServers && !strings.HasSuffix(root, "/agents") {
+		return "", errors.New("discover requires a gateway base URL ending in /servers/ or /agents/")
 	}
 	return root + "/" + catalog, nil
 }

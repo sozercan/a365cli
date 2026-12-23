@@ -53,7 +53,7 @@ func TestTruncate(t *testing.T) {
 
 func TestFormatTime(t *testing.T) {
 	tests := []struct {
-		input  string
+		input    string
 		notEmpty bool
 	}{
 		{"2025-01-15T10:30:00Z", true},
@@ -106,9 +106,9 @@ func TestChannelsColumns_Extract(t *testing.T) {
 
 func TestChatsColumns_Extract_WithTopic(t *testing.T) {
 	row := map[string]any{
-		"topic":              "Project Chat",
-		"id":                 "19:abc@thread.v2",
-		"chatType":           "Group",
+		"topic":               "Project Chat",
+		"id":                  "19:abc@thread.v2",
+		"chatType":            "Group",
 		"lastUpdatedDateTime": "2025-01-15T10:30:00Z",
 	}
 
@@ -355,6 +355,20 @@ func TestCalendarColumns_StartUsesEventTimeZone(t *testing.T) {
 		if got := CalendarColumns[0].Extract(row); got != tt.want {
 			t.Errorf("%s: start = %q, want %q", name, got, tt.want)
 		}
+	}
+}
+
+// An all-day event is on its date in every time zone.
+func TestCalendarColumns_AllDayEventKeepsItsDate(t *testing.T) {
+	local := time.Local
+	time.Local = time.FixedZone("test", -7*60*60)
+	t.Cleanup(func() { time.Local = local })
+	row := map[string]any{
+		"isAllDay": true,
+		"start":    map[string]any{"dateTime": "2026-07-14T00:00:00.0000000", "timeZone": "UTC"},
+	}
+	if got := CalendarColumns[0].Extract(row); got != "2026-07-14" {
+		t.Errorf("start = %q, want 2026-07-14", got)
 	}
 }
 

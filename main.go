@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"reflect"
 
 	"github.com/alecthomas/kong"
 	"github.com/sozercan/a365cli/internal/auth"
@@ -83,6 +85,22 @@ type CLI struct {
 
 	// Version flag
 	Version kong.VersionFlag `help:"Show version" short:"V"`
+}
+
+// AfterApply refuses a list option that was given but is empty, as
+// `--bcc "$BCC"` is when BCC is unset. Options tagged clearable take an empty
+// list to mean "none".
+func (c *CLI) AfterApply(parsed *kong.Context) error {
+	for _, element := range parsed.Path {
+		flag := element.Flag
+		if flag == nil || flag.Target.Kind() != reflect.Slice || flag.Tag.Has("clearable") {
+			continue
+		}
+		if flag.Target.Len() == 0 {
+			return fmt.Errorf("--%s: must not be empty; leave it out if it does not apply", flag.Name)
+		}
+	}
+	return nil
 }
 
 func main() {

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 
 	"github.com/sozercan/a365cli/internal/config"
 	"github.com/sozercan/a365cli/internal/mcp"
@@ -51,8 +50,13 @@ func (c *Context) Execute(op Operation) error {
 // Perform is Execute without reporting the result. performed is false when the
 // operation was only previewed.
 func (c *Context) Perform(op Operation) (data map[string]any, performed bool, err error) {
+	// A missing sign-in is reported before asking about anything.
+	client, err := c.newClient(op.Service)
+	if err != nil {
+		return nil, false, err
+	}
 	if c.DryRun {
-		return nil, false, c.preview(op)
+		return nil, false, c.preview(client, op)
 	}
 	switch EffectOf(op.Service, op.Tool, op.Args) {
 	case EffectDestructive, EffectUnknown:
@@ -60,7 +64,7 @@ func (c *Context) Perform(op Operation) (data map[string]any, performed bool, er
 			return nil, false, err
 		}
 	}
-	data, err = c.call(op.Service, op.Tool, op.Summary, op.Args)
+	data, err = c.call(client, op.Tool, op.Summary, op.Args)
 	return data, err == nil, err
 }
 
@@ -70,14 +74,17 @@ func (c *Context) Read(service config.Service, tool, label string, args map[stri
 	if EffectOf(service, tool, args) != EffectRead {
 		return nil, fmt.Errorf("%s: %s tool %s is not classified as read-only; run it as an Operation", label, service.Name, tool)
 	}
-	return c.call(service, tool, label, args)
+	client, err := c.newClient(service)
+	if err != nil {
+		return nil, err
+	}
+	return c.call(client, tool, label, args)
 }
 
 // call invokes one tool and extracts the domain data from the MCP response.
-func (c *Context) call(service config.Service, tool, label string, args map[string]any) (map[string]any, error) {
-	client, err := c.Connect(service)
-	if err != nil {
-		return nil, err
+func (c *Context) call(client *mcp.Client, tool, label string, args map[string]any) (map[string]any, error) {
+	if err := client.Initialize(c.Ctx); err != nil {
+		return nil, fmt.Errorf("initialize: %w", err)
 	}
 	resp, err := client.CallTool(c.Ctx, tool, args)
 	if err != nil {
@@ -95,12 +102,8 @@ func (c *Context) call(service config.Service, tool, label string, args map[stri
 
 // preview prints what the operation would do, checking its arguments against
 // the schema the server publishes. A server that cannot be reached only skips
-// the check; a missing sign-in fails, as it would for the operation itself.
-func (c *Context) preview(op Operation) error {
-	client, err := c.newClient(op.Service)
-	if err != nil {
-		return err
-	}
+// the check.
+func (c *Context) preview(client *mcp.Client, op Operation) error {
 	var result *mcp.ValidationResult
 	if err := client.Initialize(c.Ctx); err == nil {
 		if tools, err := client.ListToolsCached(c.Ctx); err == nil {
@@ -112,7 +115,7 @@ func (c *Context) preview(op Operation) error {
 	maps.Copy(shown, op.Preview)
 	shown["action"] = op.Action
 	shown["tool"] = op.Tool
-	shown["argKeys"] = slices.Sorted(maps.Keys(op.Args))
+	shown["argKeys"] = SortedKeys(op.Args)
 	return c.Output.PrintDryRunValidated(op.Summary, shown, result)
 }
 
@@ -142,8 +145,9 @@ type Paging struct {
 	CursorArg string
 }
 
-// maxPages bounds paging against a server that never ends its list.
-const maxPages = 100
+// maxEmptyPages bounds paging against a server that never ends its list. Pages
+// with entries need no bound: each brings the limit closer.
+const maxEmptyPages = 20
 
 // ReadList reads up to limit entries of a list (0 for one page of any size),
 // following pages as needed. entity is the list's name in the response.
@@ -159,28 +163,33 @@ func (c *Context) ReadList(service config.Service, tool, label string, args map[
 		}
 	}
 
-	var list output.Page
-	for n := 1; ; n++ {
+	list, emptyPages, seen := output.Page{}, 0, map[string]bool{}
+	for first := true; ; first = false {
 		data, err := c.Read(service, tool, label, args)
 		if err != nil {
 			return output.Page{}, err
 		}
 		page := output.PageOf(data, entity)
-		if n == 1 {
-			if list = page; list.Rows == nil {
-				return list, nil
-			}
-		} else if page.Rows == nil {
-			return output.Page{}, fmt.Errorf("%s: page %d is not a list", label, n)
-		} else {
+		switch {
+		case first && page.Rows == nil:
+			return page, nil // not a list; the caller prints it as it is
+		case first:
+			list = page
+		case page.Rows == nil:
+			return output.Page{}, fmt.Errorf("%s: a further page is not a list", label)
+		default:
 			list.Rows, list.Next = append(list.Rows, page.Rows...), page.Next
 		}
 		if limit <= 0 || len(list.Rows) >= limit || list.Next == "" || paging.CursorArg == "" {
 			return list.Limit(limit), nil
 		}
-		if args[paging.CursorArg] == list.Next || n >= maxPages {
+		if len(page.Rows) == 0 {
+			emptyPages++
+		}
+		if seen[list.Next] || emptyPages > maxEmptyPages {
 			return output.Page{}, errors.New(label + ": the server's paging does not end")
 		}
+		seen[list.Next] = true
 		args[paging.CursorArg] = list.Next
 	}
 }

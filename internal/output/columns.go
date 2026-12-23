@@ -96,6 +96,17 @@ func formatEventTime(v any) string {
 	return strings.TrimSpace(t.Format(layout) + " " + zone)
 }
 
+// eventDate returns the date of an all-day event. Such an event is on that date
+// wherever it is seen, so its midnight must not be converted between zones.
+func eventDate(v any) string {
+	s, _ := v.(string)
+	if event, ok := v.(map[string]any); ok {
+		s = getString(event, "dateTime")
+	}
+	date, _, _ := strings.Cut(s, "T")
+	return date
+}
+
 // personName returns the name, or else the address, of a mail or calendar
 // participant ({emailAddress: {name, address}}).
 func personName(v any) string {
@@ -344,10 +355,14 @@ var MailColumns = []Column{
 // CalendarColumns defines display columns for calendar events.
 var CalendarColumns = []Column{
 	{Header: "START", Width: 0, Extract: func(row map[string]any) string {
-		if start, ok := row["start"]; ok && start != nil {
-			return formatEventTime(start)
+		start := row["start"]
+		if start == nil {
+			start = row["startDateTime"]
 		}
-		return formatEventTime(row["startDateTime"])
+		if allDay, _ := row["isAllDay"].(bool); allDay {
+			return eventDate(start)
+		}
+		return formatEventTime(start)
 	}},
 	{Header: "SUBJECT", Width: 40, Extract: func(row map[string]any) string {
 		return truncate(getString(row, "subject"), 40)

@@ -282,5 +282,6 @@ func (c *ODRLabelCmd) Run(ctx *commands.Context) error {
 		return err
 	}
 	op.Service, op.Tool, op.Action = odrService, "setSensitivityLabelOnFileInMyOnedrive", "onedrive-remote.label"
+	op.Preview["sensitivityLabelId"] = string(c.LabelID)
 	return ctx.Execute(op)
 }

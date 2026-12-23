@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 )
 
@@ -59,6 +60,12 @@ func Changes(target map[string]any, set func(args map[string]any), flags string)
 		return nil, fmt.Errorf("nothing to update; pass %s", flags)
 	}
 	return args, nil
+}
+
+// SortedKeys returns the keys of m in order. It is never nil, so that an empty
+// list stays a list in JSON.
+func SortedKeys(m map[string]any) []string {
+	return append([]string{}, slices.Sorted(maps.Keys(m))...)
 }
 
 // Length returns the length of an optional value, for previews that must not

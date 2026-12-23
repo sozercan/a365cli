@@ -352,6 +352,8 @@ func assertOutputOmits(t *testing.T, output string, forbidden ...string) {
 
 func TestSearchParameters(t *testing.T) {
 	for query, want := range map[string]string{
+		"":                               "",
+		"$orderBy=receivedDateTime desc": "?$orderBy=receivedDateTime desc",
 		"budget":                         `?$search="budget"`,
 		`subject:"q3 plan"`:              `?$search="subject:\"q3 plan\""`,
 		"$500 invoice":                   `?$search="$500 invoice"`,

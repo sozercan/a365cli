@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -73,6 +74,11 @@ var baseArgs = map[string][][]string{
 	"workiq action":           {{}, {`{"x":1}`}},
 	"workiq call":             {{}, {`{"x":1}`}},
 	"teams channels messages": {{}, {"--max", "1000"}},
+}
+
+// extraLines are for values that need others to go with them.
+var extraLines = map[string][][]string{
+	"sp-lists add-column": {{"sp-lists", "add-column", "x", "x", "x", "choice", "--column-settings", `{"choices":["x"]}`}},
 }
 
 // toolReplies are for tools whose response the command reads further.
@@ -229,7 +235,17 @@ func commandLines(t *testing.T, node *kong.Node, path string) [][]string {
 		}
 		lines = append(lines, line)
 		for _, flag := range node.Flags {
-			if flag.Name == "help" || flag.Hidden || slices.Contains(line, "--"+flag.Name) {
+			if flag.Name == "help" || flag.Hidden {
+				continue
+			}
+			if at := slices.Index(line, "--"+flag.Name); at >= 0 {
+				if flag.Enum != "" {
+					for _, value := range sample(flag.Value) {
+						other := slices.Clone(line)
+						other[at+1] = value
+						lines = append(lines, other)
+					}
+				}
 				continue
 			}
 			if flag.IsBool() {
@@ -241,6 +257,7 @@ func commandLines(t *testing.T, node *kong.Node, path string) [][]string {
 			}
 		}
 	}
+	lines = append(lines, extraLines[path]...)
 	// Positional choices, such as a column type, one at a time.
 	for i, arg := range node.Positional {
 		if arg.Enum == "" || !arg.Required {
@@ -299,9 +316,10 @@ func TestCommandsMatchPublishedToolsAndSafetyRules(t *testing.T) {
 					t.Errorf("%q: %v", line, err)
 				}
 				reached++
-				for _, arg := range line {
-					if name, isFlag := strings.CutPrefix(arg, "--"); isFlag {
-						covered[name] = true
+				for i, arg := range line {
+					covered[arg] = true
+					if i > 0 {
+						covered[line[i-1]+" "+arg] = true
 					}
 				}
 				for _, call := range calls {
@@ -315,8 +333,23 @@ func TestCommandsMatchPublishedToolsAndSafetyRules(t *testing.T) {
 				t.Fatal("no command line reached the server; add a baseArgs entry")
 			}
 			for _, flag := range node.Flags {
-				if !flag.Hidden && flag.Name != "help" && !covered[flag.Name] {
+				if flag.Hidden || flag.Name == "help" {
+					continue
+				}
+				if !covered["--"+flag.Name] {
 					t.Errorf("--%s was never exercised; give it a sample value or a baseArgs entry", flag.Name)
+				}
+				for value := range flag.EnumMap() {
+					if value != "" && !covered["--"+flag.Name+" "+value] {
+						t.Errorf("--%s %s was never exercised", flag.Name, value)
+					}
+				}
+			}
+			for _, arg := range node.Positional {
+				for value := range arg.EnumMap() {
+					if value != "" && !covered[value] {
+						t.Errorf("<%s> %s was never exercised", arg.Name, value)
+					}
 				}
 			}
 		})
@@ -339,11 +372,18 @@ func TestCommandsMatchPublishedToolsAndSafetyRules(t *testing.T) {
 	}
 }
 
+// removes matches the names of tools that delete or cancel.
+var removes = regexp.MustCompile(`(?i)(^|_)(delete|remove|cancel)`)
+
 // checkCall holds a call to the schema its server publishes.
 func checkCall(t *testing.T, line []string, call toolCall, snap mcp.Snapshot, registries map[string]*mcp.SchemaRegistry) {
 	t.Helper()
 	if call.effect() == commands.EffectUnknown {
 		t.Errorf("%q: %s/%s is not classified in toolEffects", line, call.Service.Name, call.Tool)
+	}
+	// Not taken from toolEffects, so that a mistake there is noticed.
+	if removes.MatchString(call.Tool) && call.effect() != commands.EffectDestructive {
+		t.Errorf("%q: %s/%s removes something but is not classified as destructive", line, call.Service.Name, call.Tool)
 	}
 	published, ok := snap[call.Service.Name]
 	if !ok {
@@ -427,8 +467,12 @@ func TestEveryPublishedToolIsClassified(t *testing.T) {
 			t.Errorf("%s: a service without tools must say why it is unavailable, and only then", name)
 		}
 		for _, tool := range snap[name].Tools {
-			if commands.EffectOf(service, tool.Name, map[string]any{}) == commands.EffectUnknown {
+			effect := commands.EffectOf(service, tool.Name, map[string]any{})
+			if effect == commands.EffectUnknown {
 				t.Errorf("%s/%s is not classified in toolEffects", name, tool.Name)
+			}
+			if removes.MatchString(tool.Name) && effect != commands.EffectDestructive {
+				t.Errorf("%s/%s removes something but is not classified as destructive", name, tool.Name)
 			}
 		}
 	}
@@ -451,6 +495,9 @@ func TestEmptyValuesAreNotIgnored(t *testing.T) {
 		{"sp-lists", "delete-item", "site", "list", "item", "--if-match", ""},
 		{"sp-lists", "share-list", "list", "--to", "alice@contoso.com", "--site-url", ""},
 		{"workiq", "delete", "/me/messages/1", "--etag", ""},
+		{"workiq", "chat", "hi", "--file-url", ""},
+		{"mail", "send", "alice@contoso.com", "--subject", "s", "--body", "b", "--bcc", ""},
+		{"teams", "chats", "list", "--upn", ""},
 		{"teams", "chats", "send", "chat", "see attached", "--url", ""},
 		{"teams", "channels", "post", "team", "channel", "see attached", "--url", ""},
 	} {

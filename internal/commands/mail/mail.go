@@ -60,7 +60,7 @@ func (c *MailSearchCmd) Run(ctx *commands.Context) error {
 
 // odataParameter matches the start of a raw OData query, with or without its
 // leading "?". A bare "$" is not enough: "$500 invoice" is a phrase.
-var odataParameter = regexp.MustCompile(`^(\?|\$(count|expand|filter|orderby|search|select|skip|skiptoken|top)=)`)
+var odataParameter = regexp.MustCompile(`(?i)^(\?|\$(count|expand|filter|orderby|search|select|skip|skiptoken|top)=)`)
 
 // phraseEscaper quotes a phrase inside $search="..." and keeps it from being
 // read as further query parameters.
@@ -70,6 +70,8 @@ var phraseEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%25", "&", "
 // passed through; anything else is a phrase for $search.
 func searchParameters(query string) string {
 	switch {
+	case query == "":
+		return "" // no search: the server lists recent messages
 	case !odataParameter.MatchString(query):
 		return `?$search="` + phraseEscaper.Replace(query) + `"`
 	case strings.HasPrefix(query, "?"):
@@ -181,7 +183,7 @@ func (k replyKind) run(ctx *commands.Context, id, comment string, send bool) err
 		Action:  k.action,
 		Summary: summary,
 		Preview: map[string]any{
-			"id":               id,
+			k.idArg:            id,
 			"comment_len":      len(comment),
 			"send_immediately": send,
 		},
@@ -243,7 +245,7 @@ type MailForwardCmd struct {
 }
 
 func (c *MailForwardCmd) Run(ctx *commands.Context) error {
-	return c.forward(ctx, "ForwardMessage", "mail.forward", "forward", "Email forwarded")
+	return c.forward(ctx, "ForwardMessage", "mail.forward", "id", "forward", "Email forwarded")
 }
 
 // MailForwardThreadCmd forwards a message with its full conversation thread.
@@ -252,10 +254,10 @@ type MailForwardThreadCmd struct {
 }
 
 func (c *MailForwardThreadCmd) Run(ctx *commands.Context) error {
-	return c.forward(ctx, "ForwardMessageWithFullThread", "mail.forward-thread", "forward with full thread", "Email forwarded with full thread")
+	return c.forward(ctx, "ForwardMessageWithFullThread", "mail.forward-thread", "messageId", "forward with full thread", "Email forwarded with full thread")
 }
 
-func (c *MailForwardCmd) forward(ctx *commands.Context, tool, action, name, done string) error {
+func (c *MailForwardCmd) forward(ctx *commands.Context, tool, action, idKey, name, done string) error {
 	args := map[string]any{
 		"messageId":    c.ID,
 		"additionalTo": c.To,
@@ -270,7 +272,7 @@ func (c *MailForwardCmd) forward(ctx *commands.Context, tool, action, name, done
 		Action:  action,
 		Summary: fmt.Sprintf("%s message %s to %d recipient(s)", name, c.ID, len(c.To)),
 		Preview: map[string]any{
-			"id":                c.ID,
+			idKey:               c.ID,
 			"recipient_count":   len(c.To),
 			"intro_comment_len": len(c.Comment),
 		},
@@ -399,7 +401,7 @@ type MailUpdateCmd struct {
 	Subject    *string           `help:"New subject (empty to clear it)" optional:""`
 	Body       *string           `help:"New body (empty to clear it)" optional:""`
 	Importance commands.NonEmpty `help:"Importance: Low, Normal, or High" optional:""`
-	Categories []string          `help:"Categories to set (empty to remove them all)" optional:""`
+	Categories []string          `help:"Categories to set (empty to remove them all)" optional:"" clearable:""`
 }
 
 func (c *MailUpdateCmd) Run(ctx *commands.Context) error {
@@ -507,9 +509,9 @@ func (c *MailDeleteAttachCmd) Run(ctx *commands.Context) error {
 // MailUpdateDraftCmd updates a draft email.
 type MailUpdateDraftCmd struct {
 	MessageID string   `arg:"" help:"Draft message ID"`
-	To        []string `help:"To recipients (empty to remove them all)" optional:""`
-	CC        []string `help:"CC recipients (empty to remove them all)" optional:""`
-	BCC       []string `help:"BCC recipients (empty to remove them all)" optional:""`
+	To        []string `help:"To recipients (empty to remove them all)" optional:"" clearable:""`
+	CC        []string `help:"CC recipients (empty to remove them all)" optional:"" clearable:""`
+	BCC       []string `help:"BCC recipients (empty to remove them all)" optional:"" clearable:""`
 	Subject   *string  `help:"New subject (empty to clear it)" optional:""`
 	Body      *string  `help:"New body (empty to clear it)" optional:""`
 }
