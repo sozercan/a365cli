@@ -20,6 +20,12 @@ import (
 
 var update = flag.Bool("update", false, "rewrite testdata/commands.golden")
 
+// TestMain fixes the zone that dates are shown in, before anything reads it.
+func TestMain(m *testing.M) {
+	time.Local = time.UTC
+	os.Exit(m.Run())
+}
+
 // listTools are answered with rows, so that a command's columns are recorded.
 var listTools = regexp.MustCompile(`^(List|Query|SearchMessagesQ|GetMultiple|GetDirect)`)
 
@@ -51,9 +57,6 @@ func TestCommandsGolden(t *testing.T) {
 		return ""
 	}
 	t.Setenv("TZ", "UTC") // which commands send
-	local := time.Local
-	time.Local = time.UTC // in which they show dates
-	t.Cleanup(func() { time.Local = local })
 	var golden bytes.Buffer
 	record := func(line []string) {
 		record(t, server, &golden, line)
