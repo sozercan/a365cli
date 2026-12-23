@@ -2,7 +2,6 @@ package commands
 
 import (
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -20,9 +19,102 @@ func (c *CompletionCmd) Run(ctx *Context, cli *kong.Context) error {
 	for _, flag := range cli.Model.Flags {
 		flags = append(flags, candidate{"--" + flag.Name, flag.Help})
 	}
-	write := map[string]func(io.Writer, []completion, []candidate){"bash": writeBash, "zsh": writeZsh, "fish": writeFish}
-	write[c.Shell](ctx.Output.Writer, completions(cli.Model.Node, ""), flags)
-	return nil
+	shell := shells[c.Shell]
+	var cases strings.Builder
+	for _, after := range completions(cli.Model.Node, "") {
+		fmt.Fprintf(&cases, shell.after, quote(after.command), shell.list(after.candidates))
+	}
+	_, err := fmt.Fprintf(ctx.Output.Writer, shell.script, cases.String(), shell.list(flags))
+	return err
+}
+
+// shell is how completion is written for a shell. Its script holds a table of
+// what can follow each command, and then the global flags. To find the command,
+// it takes only the words that can follow what came before: others are options,
+// their values, or arguments.
+type shell struct {
+	script string
+	after  string // an entry of the table: a command, and what follows it
+	list   func([]candidate) string
+}
+
+var shells = map[string]shell{
+	"bash": {after: "        %s) candidates=%s ;;\n", list: words, script: `# a365 bash completion
+_a365_candidates() {
+    candidates=""
+    case "$1" in
+%s    esac
+}
+_a365_complete() {
+    local word command="" candidates flags=%s
+    _a365_candidates ""
+    for word in "${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
+        [[ -n $word && " $candidates " == *" $word "* ]] || continue
+        command+="${command:+ }$word"
+        _a365_candidates "$command"
+    done
+    COMPREPLY=($(compgen -W "$candidates $flags" -- "${COMP_WORDS[COMP_CWORD]}"))
+}
+complete -F _a365_complete a365
+`},
+	"zsh": {after: "        %s) candidates=(%s) ;;\n", list: described(":"), script: `#compdef a365
+_a365_candidates() {
+    candidates=()
+    case "$1" in
+%s    esac
+}
+_a365() {
+    local word command=""
+    local -a candidates names flags=(%s)
+    _a365_candidates ""
+    for word in "${(@)words[2,CURRENT-1]}"; do
+        names=("${(@)candidates%%%%:*}")
+        (( ${names[(Ie)$word]} )) || continue
+        command+="${command:+ }$word"
+        _a365_candidates "$command"
+    done
+    _describe 'command' candidates
+    _describe 'option' flags
+}
+_a365 "$@"
+`},
+	"fish": {after: "        case %s\n            printf '%%s\\n' %s\n", list: described("\t"), script: `# a365 fish completion
+function __a365_candidates
+    switch "$argv"
+%s    end
+end
+function __a365_complete
+    set -l command
+    for word in (commandline -opc)[2..]
+        if contains -- $word (__a365_candidates $command | string split -f1 \t)
+            set -a command $word
+        end
+    end
+    __a365_candidates $command
+    string match -q -- '-*' (commandline -ct); and printf '%%s\n' %s
+end
+complete -c a365 -a '(__a365_complete)'
+`},
+}
+
+// words lists candidates by name.
+func words(candidates []candidate) string {
+	names := make([]string, len(candidates))
+	for i, c := range candidates {
+		names[i] = c.word
+	}
+	return quote(strings.Join(names, " "))
+}
+
+// described lists candidates with what they do, after a separator.
+func described(separator string) func([]candidate) string {
+	return func(candidates []candidate) string {
+		items := make([]string, len(candidates))
+		for i, c := range candidates {
+			items[i] = quote(c.word + separator + c.help)
+		}
+		return strings.Join(items, " ")
+	}
 }
 
 // candidate is a word that can be typed next.
@@ -58,70 +150,3 @@ func completions(node *kong.Node, command string) []completion {
 
 // quote makes s one word in any of the shells.
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
-func writeBash(w io.Writer, commands []completion, flags []candidate) {
-	words := func(candidates []candidate) string {
-		var words []string
-		for _, c := range candidates {
-			words = append(words, c.word)
-		}
-		return quote(strings.Join(words, " "))
-	}
-	fmt.Fprintf(w, `# a365 bash completion
-_a365_complete() {
-    local word command="" candidates="" flags=%s
-    for word in "${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
-        [[ $word == -* ]] || command+="${command:+ }$word"
-    done
-    case "$command" in
-`, words(flags))
-	for _, c := range commands {
-		fmt.Fprintf(w, "        %s) candidates=%s ;;\n", quote(c.command), words(c.candidates))
-	}
-	fmt.Fprint(w, `    esac
-    COMPREPLY=($(compgen -W "$candidates $flags" -- "${COMP_WORDS[COMP_CWORD]}"))
-}
-complete -F _a365_complete a365
-`)
-}
-
-func writeZsh(w io.Writer, commands []completion, flags []candidate) {
-	described := func(candidates []candidate) string {
-		var words []string
-		for _, c := range candidates {
-			words = append(words, quote(c.word+":"+c.help))
-		}
-		return strings.Join(words, " ")
-	}
-	fmt.Fprintf(w, `#compdef a365
-_a365() {
-    local -a candidates flags=(%s)
-    case "${(j: :)${(@)words[2,CURRENT-1]:#-*}}" in
-`, described(flags))
-	for _, c := range commands {
-		fmt.Fprintf(w, "        %s) candidates=(%s) ;;\n", quote(c.command), described(c.candidates))
-	}
-	fmt.Fprint(w, `    esac
-    _describe 'command' candidates
-    _describe 'option' flags
-}
-_a365 "$@"
-`)
-}
-
-func writeFish(w io.Writer, commands []completion, flags []candidate) {
-	fmt.Fprint(w, `# a365 fish completion
-function __a365_after
-    set -l words (commandline -opc | string match -v -- '-*')
-    test "$words[2..]" = "$argv"
-end
-`)
-	for _, c := range commands {
-		for _, next := range c.candidates {
-			fmt.Fprintf(w, "complete -c a365 -n %s -a %s -d %s\n", quote("__a365_after "+c.command), next.word, quote(next.help))
-		}
-	}
-	for _, flag := range flags {
-		fmt.Fprintf(w, "complete -c a365 -l %s -d %s\n", strings.TrimPrefix(flag.word, "--"), quote(flag.help))
-	}
-}

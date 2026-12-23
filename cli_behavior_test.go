@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -193,8 +194,36 @@ func TestCompletionCoversEveryCommand(t *testing.T) {
 			}
 		}
 		// An argument that can be any text has nothing to offer.
-		if strings.Contains(script, "teams get") || strings.Contains(script, "sharepoint mkdir") {
+		if strings.Contains(script, "teams get'") || strings.Contains(script, "sharepoint mkdir'") {
 			t.Errorf("%s completion offers values for free text", shell)
+		}
+	}
+}
+
+// Options, their values, and arguments are not taken for part of the command.
+func TestBashCompletion(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	_, script, err := newContractServer(t).run(t, []string{"completion", "bash"}, func(*commands.Context) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for typed, want := range map[string]string{
+		"tea":                            "teams",
+		"teams ch":                       "channels chats",
+		"--output json teams ch":         "channels chats",
+		"-o json --verbose teams ch":     "channels chats",
+		"teams --tenant-id x chats del":  "delete delete-message",
+		"completion f":                   "fish",
+		"teams chats get 19:abc --dry":   "--dry-run",
+		"teams chats create group --dry": "--dry-run",
+	} {
+		complete := script + "\nCOMP_WORDS=(a365 " + typed + "); COMP_CWORD=$((${#COMP_WORDS[@]}-1)); _a365_complete; echo \"${COMPREPLY[*]}\""
+		out, err := exec.CommandContext(t.Context(), bash, "--norc", "-c", complete).CombinedOutput()
+		if got := strings.TrimSpace(string(out)); err != nil || got != want {
+			t.Errorf("a365 %s<TAB>: %q, %v; want %q", typed, got, err, want)
 		}
 	}
 }

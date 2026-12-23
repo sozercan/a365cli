@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"cmp"
-	"slices"
 	"strings"
 )
 
@@ -28,11 +27,13 @@ func toolCallError(tool string, result *Result) error {
 // failed tool execution, e.g.
 // "Error: Error executing tool: Unknown argument: 'x' for tool 'Y'.".
 func ToolErrorIn(text string) error {
-	message := sanitizeToolError(text)
-	if !strings.HasPrefix(strings.ToLower(message), "error executing tool") {
+	const marker = "error executing tool"
+	// Most text is not an error, and can be long, so look before cleaning it.
+	start := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "Error:"))
+	if len(start) < len(marker) || !strings.EqualFold(start[:len(marker)], marker) {
 		return nil
 	}
-	return &ToolError{Message: message}
+	return &ToolError{Message: sanitizeToolError(text)}
 }
 
 // sanitizeToolError normalizes a tool error payload: it strips the redundant
@@ -41,8 +42,10 @@ func ToolErrorIn(text string) error {
 func sanitizeToolError(message string) string {
 	message = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(strings.TrimSpace(message))
 	var lines []string
+	seen := map[string]bool{"": true}
 	for line := range strings.Lines(strings.TrimPrefix(message, "Error:")) {
-		if line = strings.TrimSpace(line); line != "" && !slices.Contains(lines, line) {
+		if line = strings.TrimSpace(line); !seen[line] {
+			seen[line] = true
 			lines = append(lines, line)
 		}
 	}

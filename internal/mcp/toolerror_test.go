@@ -15,6 +15,7 @@ func TestToolCallError(t *testing.T) {
 			want:  "Error executing tool: Unknown argument: 'userId' for tool 'ListTeams'.\nCorrelationId: x",
 		},
 		{texts: []string{"Error executing tool: upstream unavailable."}, want: "Error executing tool: upstream unavailable."},
+		{texts: []string{"Error:\nERROR EXECUTING TOOL: x"}, want: "ERROR EXECUTING TOOL: x"},
 		{texts: []string{"Mailbox not found."}, isError: true, want: "Mailbox not found."},
 		{texts: []string{"Error: first\nError: second"}, isError: true, want: "first\nError: second"},
 		{isError: true, want: "tool ListTeams reported an error"},
