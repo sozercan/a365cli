@@ -8,7 +8,7 @@ Manage Outlook calendar events, meeting responses, and room availability. Also a
 |---------|-------------|---------------|
 | `calendar list` | List upcoming events | `--max` |
 | `calendar view` | List events in a date range | `--max` |
-| `calendar create` | Create a calendar event | `<subject>` `--start` `--end` `--attendee` `--body` `--teams` |
+| `calendar create` | Create a calendar event | `<subject>` `--start` `--end` `--attendee` `--body` `--teams` or `--no-teams` |
 | `calendar update` | Update a calendar event | `<event-id>` `--subject` `--start` `--end` `--body` |
 | `calendar delete` | Delete a calendar event | `<event-id>` |
 | `calendar accept` | Accept a meeting invite | `<event-id>` |
@@ -22,6 +22,8 @@ Manage Outlook calendar events, meeting responses, and room availability. Also a
 | `calendar transcript` | Get a Teams meeting transcript | `<join-url>` `--organizer` `--id` |
 | `calendar recap` | Get the Copilot recap of a Teams meeting | `<join-url>` `--organizer` `--id` |
 | `calendar attendance` | Get a Teams meeting attendance report | `<join-url>` `--organizer` `--id` `--max` |
+
+Table and TSV output show event times in your local time zone. An event whose zone cannot be converted, because it has a Windows name such as `Pacific Standard Time`, is shown in its own zone, with the zone's name.
 
 ## Examples
 
@@ -40,6 +42,9 @@ a365 cal create "Sprint Planning" \
   --attendee alice@contoso.com \
   --attendee bob@contoso.com \
   --teams
+
+# The server adds a Teams link unless told not to
+a365 cal create "Focus time" --start 2025-07-14T13:00:00 --end 2025-07-14T14:00:00 --no-teams
 
 # Update the subject and time of an event
 a365 cal update EVENT_ID --subject "Sprint Planning (moved)" --start 2025-07-14T14:00:00

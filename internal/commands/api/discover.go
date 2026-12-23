@@ -1,12 +1,13 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/sozercan/a365cli/internal/commands"
@@ -20,16 +21,12 @@ type APIDiscoverCmd struct {
 	All bool `help:"Include per-tenant custom (OOB_*) Dataverse servers, which can number in the thousands"`
 }
 
-// customServerPrefix marks tenant-specific Dataverse custom servers.
-const customServerPrefix = "OOB_"
-
 func (c *APIDiscoverCmd) Run(ctx *commands.Context) error {
 	if err := ctx.EnsureAuth(); err != nil {
 		return err
 	}
 
-	baseURL := config.BaseURL()
-	discoverURL, err := discoverURL(baseURL)
+	discoverURL, err := ctx.Gateway.DiscoverURL()
 	if err != nil {
 		return err
 	}
@@ -67,85 +64,91 @@ func (c *APIDiscoverCmd) Run(ctx *commands.Context) error {
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
-	// Try to parse as array of servers
-	var servers []map[string]any
-	if err := json.Unmarshal(body, &servers); err != nil {
-		// Try as object with a key
-		var wrapper map[string]any
-		if err2 := json.Unmarshal(body, &wrapper); err2 != nil {
-			return fmt.Errorf("parse response: %w", err)
-		}
-		// Look for array in common keys
-		for _, key := range []string{"mcpServers", "servers", "value"} {
-			if arr, ok := wrapper[key]; ok {
-				if typed, ok := arr.([]any); ok {
-					for _, item := range typed {
-						if m, ok := item.(map[string]any); ok {
-							servers = append(servers, m)
-						}
-					}
-					break
-				}
-			}
-		}
-		if servers == nil {
-			return ctx.Output.PrintItem(wrapper)
+	servers, err := parseCatalog(body)
+	if err != nil {
+		return err
+	}
+	return ctx.Output.PrintList("servers", output.APIDiscoverColumns, discoverRows(servers, c.All))
+}
+
+// catalogServer is one server in the gateway's catalog.
+type catalogServer struct {
+	Name     string
+	URL      string
+	Scope    string
+	Audience string
+}
+
+// UnmarshalJSON accepts the field names the gateway's catalog versions use.
+func (s *catalogServer) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		MCPServerName       string `json:"mcpServerName"`
+		Name                string `json:"name"`
+		MCPServerUniqueName string `json:"mcpServerUniqueName"`
+		URL                 string `json:"url"`
+		Endpoint            string `json:"endpoint"`
+		Scope               string `json:"scope"`
+		Audience            string `json:"audience"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*s = catalogServer{
+		Name:     cmp.Or(raw.MCPServerName, raw.Name, raw.MCPServerUniqueName),
+		URL:      cmp.Or(raw.URL, raw.Endpoint),
+		Scope:    raw.Scope,
+		Audience: raw.Audience,
+	}
+	return nil
+}
+
+// parseCatalog reads the catalog, which is a list of servers or an object
+// holding one.
+func parseCatalog(body []byte) ([]catalogServer, error) {
+	var servers []catalogServer
+	if err := json.Unmarshal(body, &servers); err == nil {
+		return servers, nil
+	}
+	var wrapper struct {
+		MCPServers []catalogServer `json:"mcpServers"`
+		Servers    []catalogServer `json:"servers"`
+		Value      []catalogServer `json:"value"`
+	}
+	if err := json.Unmarshal(body, &wrapper); err != nil {
+		return nil, fmt.Errorf("parse server catalog: %w", err)
+	}
+	for _, list := range [][]catalogServer{wrapper.MCPServers, wrapper.Servers, wrapper.Value} {
+		if list != nil {
+			return list, nil
 		}
 	}
-
-	return ctx.Output.PrintList("servers", output.APIDiscoverColumns, discoverRows(servers, c.All))
+	return nil, errors.New("parse server catalog: the response holds no list of servers")
 }
 
 // discoverRows flattens catalog entries, marks the ones already configured
 // under a service alias, and hides custom OOB_* servers unless all is set.
-func discoverRows(servers []map[string]any, all bool) []map[string]any {
-	aliases := map[string]string{}
-	for alias, server := range config.Servers {
-		aliases[server] = alias
-	}
+func discoverRows(servers []catalogServer, all bool) []map[string]any {
 	rows := make([]map[string]any, 0, len(servers))
 	for _, s := range servers {
-		name := getString(s, "mcpServerName", "name", "mcpServerUniqueName")
-		if !all && strings.HasPrefix(name, customServerPrefix) {
+		if !all && config.IsCustomServer(s.Name) {
 			continue
 		}
+		alias := ""
+		for _, service := range config.Services {
+			if service.Server == s.Name {
+				alias = service.Name
+			}
+		}
 		rows = append(rows, map[string]any{
-			"name":     name,
-			"service":  aliases[name],
-			"url":      getString(s, "url", "endpoint"),
-			"scope":    getString(s, "scope"),
-			"audience": getString(s, "audience"),
+			"name":     s.Name,
+			"service":  alias,
+			"url":      s.URL,
+			"scope":    s.Scope,
+			"audience": s.Audience,
 		})
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
 		return rows[i]["name"].(string) < rows[j]["name"].(string)
 	})
 	return rows
-}
-
-func discoverURL(baseURL string) (string, error) {
-	switch {
-	case strings.HasSuffix(baseURL, "servers/"):
-		return strings.TrimSuffix(baseURL, "servers/") + "discoverToolServers", nil
-	case strings.HasSuffix(baseURL, "servers"):
-		return strings.TrimSuffix(baseURL, "servers") + "discoverToolServers", nil
-	case strings.HasSuffix(baseURL, "agents/"):
-		return baseURL + "discoverToolServers", nil
-	case strings.HasSuffix(baseURL, "agents"):
-		return baseURL + "/discoverToolServers", nil
-	default:
-		return "", fmt.Errorf("discover requires an agent365 gateway base URL ending in /agents/ or /agents/servers/")
-	}
-}
-
-// getString returns the first non-empty value from the map for the given keys.
-func getString(m map[string]any, keys ...string) string {
-	for _, k := range keys {
-		if v, ok := m[k]; ok && v != nil {
-			if s, ok := v.(string); ok && s != "" {
-				return s
-			}
-		}
-	}
-	return ""
 }

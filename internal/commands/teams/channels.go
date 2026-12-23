@@ -31,7 +31,7 @@ type ChannelsListCmd struct {
 }
 
 func (c *ChannelsListCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(teamsEndpoint(), "ListChannels", "list channels", map[string]any{
+	data, err := ctx.Read(teamsService, "ListChannels", "list channels", map[string]any{
 		"teamId": c.TeamID,
 	})
 	if err != nil {
@@ -47,7 +47,7 @@ type ChannelsGetCmd struct {
 }
 
 func (c *ChannelsGetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(teamsEndpoint(), "GetChannel", "get channel", map[string]any{
+	data, err := ctx.Read(teamsService, "GetChannel", "get channel", map[string]any{
 		"teamId":    c.TeamID,
 		"channelId": c.ChannelID,
 	})
@@ -57,6 +57,9 @@ func (c *ChannelsGetCmd) Run(ctx *commands.Context) error {
 	return ctx.Output.PrintItem(data)
 }
 
+// messagePaging is how the server pages chat and channel messages.
+var messagePaging = commands.Paging{SizeArg: "top", MaxSize: 50, CursorArg: "nextLink"}
+
 // ChannelsMessagesCmd lists messages in a channel.
 type ChannelsMessagesCmd struct {
 	TeamID    string `arg:"" help:"Team ID"`
@@ -65,19 +68,14 @@ type ChannelsMessagesCmd struct {
 }
 
 func (c *ChannelsMessagesCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
+	page, err := ctx.ReadList(teamsService, "ListChannelMessages", "list channel messages", map[string]any{
 		"teamId":    c.TeamID,
 		"channelId": c.ChannelID,
-	}
-	if c.Max > 0 && c.Max != 20 {
-		args["top"] = c.Max
-	}
-
-	data, err := ctx.CallToolData(teamsEndpoint(), "ListChannelMessages", "list channel messages", args)
+	}, "messages", messagePaging, c.Max)
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintListFromData("messages", output.MessagesColumns, data, c.Max)
+	return ctx.Output.PrintPage("messages", output.MessagesColumns, page)
 }
 
 // ChannelsPostCmd posts a message to a channel.
@@ -89,40 +87,16 @@ type ChannelsPostCmd struct {
 }
 
 func (c *ChannelsPostCmd) Run(ctx *commands.Context) error {
-	toolName := "SendMessageToChannel"
-	args := map[string]any{
-		"teamId":    c.TeamID,
-		"channelId": c.ChannelID,
-	}
-	display := map[string]any{"contentLength": len(c.Message)}
-	if c.present() {
-		toolName = "SendFileToChannel"
-		var err error
-		if display, err = addFileArgs(args, c.Attachment, c.Message); err != nil {
-			return err
-		}
-	} else {
-		if c.Message == "" {
-			return fmt.Errorf("pass a message, or --file/--url to send a file")
-		}
-		if err := c.validate(); err != nil {
-			return err
-		}
-		args["content"] = c.Message
-	}
-	if ctx.DryRun {
-		display["action"] = "channels.post"
-		display["teamId"] = c.TeamID
-		display["channelId"] = c.ChannelID
-		return ctx.ValidateDryRun(teamsEndpoint(), toolName,
-			fmt.Sprintf("post message to channel %s in team %s", c.ChannelID, c.TeamID), display, args)
-	}
-
-	data, err := ctx.CallToolData(teamsEndpoint(), toolName, "post channel message", args)
+	op, err := messageOperation(channelMessages, c.Message, c.Attachment)
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Message posted to channel", data)
+	op.Args["teamId"], op.Preview["teamId"] = c.TeamID, c.TeamID
+	op.Args["channelId"], op.Preview["channelId"] = c.ChannelID, c.ChannelID
+	op.Action = "channels.post"
+	op.Summary = fmt.Sprintf("post message to channel %s in team %s", c.ChannelID, c.TeamID)
+	op.Done = "Message posted to channel"
+	return ctx.Execute(op)
 }
 
 // ChannelsReplyCmd replies to a channel message.
@@ -140,25 +114,21 @@ func (c *ChannelsReplyCmd) Run(ctx *commands.Context) error {
 		"messageId": c.MessageID,
 		"content":   c.Message,
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "ReplyToChannelMessage",
-			fmt.Sprintf("reply to message %s in channel %s", c.MessageID, c.ChannelID),
-			map[string]any{
-				"action":        "channels.reply",
-				"teamId":        c.TeamID,
-				"channelId":     c.ChannelID,
-				"messageId":     c.MessageID,
-				"contentLength": len(c.Message),
-			},
-			args,
-		)
-	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "ReplyToChannelMessage", "reply to channel message", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Reply posted", data)
+	return ctx.Execute(commands.Operation{
+		Service: teamsService,
+		Tool:    "ReplyToChannelMessage",
+		Args:    args,
+		Action:  "channels.reply",
+		Summary: fmt.Sprintf("reply to message %s in channel %s", c.MessageID, c.ChannelID),
+		Preview: map[string]any{
+			"teamId":        c.TeamID,
+			"channelId":     c.ChannelID,
+			"messageId":     c.MessageID,
+			"contentLength": len(c.Message),
+		},
+		Done: "Reply posted",
+	})
 }
 
 // --- Channel management commands ---
@@ -171,6 +141,10 @@ type ChannelsCreateCmd struct {
 }
 
 func (c *ChannelsCreateCmd) Run(ctx *commands.Context) error {
+	return createChannel(ctx, *c, false)
+}
+
+func createChannel(ctx *commands.Context, c ChannelsCreateCmd, private bool) error {
 	args := map[string]any{
 		"teamId":      c.TeamID,
 		"displayName": c.DisplayName,
@@ -178,101 +152,68 @@ func (c *ChannelsCreateCmd) Run(ctx *commands.Context) error {
 	if c.Description != "" {
 		args["description"] = c.Description
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "CreateChannel",
-			fmt.Sprintf("create channel %q in team %s", c.DisplayName, c.TeamID),
-			map[string]any{
-				"action":            "channels.create",
-				"teamId":            c.TeamID,
-				"displayName":       c.DisplayName,
-				"descriptionLength": len(c.Description),
-			},
-			args,
-		)
+	op := commands.Operation{
+		Service: teamsService,
+		Tool:    "CreateChannel",
+		Args:    args,
+		Action:  "channels.create",
+		Summary: fmt.Sprintf("create channel %q in team %s", c.DisplayName, c.TeamID),
+		Preview: map[string]any{
+			"teamId":            c.TeamID,
+			"displayName":       c.DisplayName,
+			"descriptionLength": len(c.Description),
+		},
+		Done: "Channel created",
 	}
-
-	data, err := ctx.CallToolData(teamsEndpoint(), "CreateChannel", "create channel", args)
-	if err != nil {
-		return err
+	if private {
+		args["membershipType"], op.Preview["membershipType"] = "private", "private"
+		op.Action = "channels.create-private"
+		op.Summary = fmt.Sprintf("create private channel %q in team %s", c.DisplayName, c.TeamID)
+		op.Done = "Private channel created"
 	}
-	return ctx.Output.PrintMutation("Channel created", data)
+	return ctx.Execute(op)
 }
 
 // ChannelsCreatePrivateCmd creates a private channel.
 type ChannelsCreatePrivateCmd struct {
-	TeamID      string `arg:"" help:"Team ID"`
-	DisplayName string `arg:"" help:"Channel name"`
-	Description string `help:"Channel description" optional:""`
+	ChannelsCreateCmd `embed:""`
 }
 
 func (c *ChannelsCreatePrivateCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
-		"teamId":         c.TeamID,
-		"displayName":    c.DisplayName,
-		"membershipType": "private",
-	}
-	if c.Description != "" {
-		args["description"] = c.Description
-	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "CreateChannel",
-			fmt.Sprintf("create private channel %q in team %s", c.DisplayName, c.TeamID),
-			map[string]any{
-				"action":            "channels.create-private",
-				"teamId":            c.TeamID,
-				"displayName":       c.DisplayName,
-				"membershipType":    "private",
-				"descriptionLength": len(c.Description),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(teamsEndpoint(), "CreateChannel", "create private channel", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Private channel created", data)
+	return createChannel(ctx, c.ChannelsCreateCmd, true)
 }
 
 // ChannelsUpdateCmd updates a channel's name or description.
 type ChannelsUpdateCmd struct {
-	TeamID      string `arg:"" help:"Team ID"`
-	ChannelID   string `arg:"" help:"Channel ID"`
-	DisplayName string `help:"New channel name" optional:""`
-	Description string `help:"New channel description" optional:""`
+	TeamID      string            `arg:"" help:"Team ID"`
+	ChannelID   string            `arg:"" help:"Channel ID"`
+	DisplayName commands.NonEmpty `help:"New channel name" optional:""`
+	Description *string           `help:"New channel description (empty to clear it)" optional:""`
 }
 
 func (c *ChannelsUpdateCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
-		"teamId":    c.TeamID,
-		"channelId": c.ChannelID,
-	}
-	if c.DisplayName != "" {
-		args["displayName"] = c.DisplayName
-	}
-	if c.Description != "" {
-		args["description"] = c.Description
-	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "UpdateChannel",
-			fmt.Sprintf("update channel %s in team %s", c.ChannelID, c.TeamID),
-			map[string]any{
-				"action":            "channels.update",
-				"teamId":            c.TeamID,
-				"channelId":         c.ChannelID,
-				"displayName":       c.DisplayName,
-				"descriptionLength": len(c.Description),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(teamsEndpoint(), "UpdateChannel", "update channel", args)
+	args, err := commands.Changes(map[string]any{"teamId": c.TeamID, "channelId": c.ChannelID}, func(args map[string]any) {
+		commands.SetNonEmpty(args, "displayName", c.DisplayName)
+		commands.SetGiven(args, "description", c.Description)
+	}, "--display-name or --description")
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Channel updated", data)
+
+	return ctx.Execute(commands.Operation{
+		Service: teamsService,
+		Tool:    "UpdateChannel",
+		Args:    args,
+		Action:  "channels.update",
+		Summary: fmt.Sprintf("update channel %s in team %s", c.ChannelID, c.TeamID),
+		Preview: map[string]any{
+			"teamId":            c.TeamID,
+			"channelId":         c.ChannelID,
+			"displayName":       string(c.DisplayName),
+			"descriptionLength": commands.Length(c.Description),
+		},
+		Done: "Channel updated",
+	})
 }
 
 // --- Channel member commands ---
@@ -285,26 +226,22 @@ type ChannelsListMembersCmd struct {
 }
 
 func (c *ChannelsListMembersCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
+	page, err := ctx.ReadList(teamsService, "ListChannelMembers", "list channel members", map[string]any{
 		"teamId":    c.TeamID,
 		"channelId": c.ChannelID,
-	}
-	if c.Max > 0 && c.Max != 100 {
-		args["top"] = c.Max
-	}
-
-	data, err := ctx.CallToolData(teamsEndpoint(), "ListChannelMembers", "list channel members", args)
+	}, "members", commands.Paging{SizeArg: "top", MaxSize: 100}, c.Max)
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintListFromData("members", output.MembersColumns, data, c.Max, "members", "value")
+	return ctx.Output.PrintPage("members", output.MembersColumns, page)
 }
 
 // ChannelsAddMemberCmd adds a member to a channel.
 type ChannelsAddMemberCmd struct {
 	TeamID    string `arg:"" help:"Team ID"`
 	ChannelID string `arg:"" help:"Channel ID"`
-	UserID    string `arg:"" help:"User ID (GUID) to add"`
+	UserID    string `arg:"" help:"User UPN or ID to add"`
+	Role      string `help:"Role to give: member or owner" enum:"member,owner" default:"member"`
 }
 
 func (c *ChannelsAddMemberCmd) Run(ctx *commands.Context) error {
@@ -312,25 +249,24 @@ func (c *ChannelsAddMemberCmd) Run(ctx *commands.Context) error {
 		"teamId":    c.TeamID,
 		"channelId": c.ChannelID,
 		"userId":    c.UserID,
-	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "AddChannelMember",
-			fmt.Sprintf("add member to channel %s", c.ChannelID),
-			map[string]any{
-				"action":                 "channels.add-member",
-				"teamId":                 c.TeamID,
-				"channelId":              c.ChannelID,
-				"memberIdentifierLength": len(c.UserID),
-			},
-			args,
-		)
+		// Always sent: without a role the server adds an owner.
+		"role": c.Role,
 	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "AddChannelMember", "add channel member", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Member added to channel", data)
+	return ctx.Execute(commands.Operation{
+		Service: teamsService,
+		Tool:    "AddChannelMember",
+		Args:    args,
+		Action:  "channels.add-member",
+		Summary: fmt.Sprintf("add %s to channel %s", c.Role, c.ChannelID),
+		Preview: map[string]any{
+			"teamId":                 c.TeamID,
+			"channelId":              c.ChannelID,
+			"memberIdentifierLength": len(c.UserID),
+			"role":                   c.Role,
+		},
+		Done: fmt.Sprintf("Added to channel as %s", c.Role),
+	})
 }
 
 // ChannelsUpdateMemberCmd updates a channel member's role.
@@ -348,23 +284,19 @@ func (c *ChannelsUpdateMemberCmd) Run(ctx *commands.Context) error {
 		"membershipId": c.MembershipID,
 		"role":         c.Role,
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "UpdateChannelMember",
-			fmt.Sprintf("update member %s role to %s in channel %s", c.MembershipID, c.Role, c.ChannelID),
-			map[string]any{
-				"action":       "channels.update-member",
-				"teamId":       c.TeamID,
-				"channelId":    c.ChannelID,
-				"membershipId": c.MembershipID,
-				"role":         c.Role,
-			},
-			args,
-		)
-	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "UpdateChannelMember", "update channel member", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Channel member role updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: teamsService,
+		Tool:    "UpdateChannelMember",
+		Args:    args,
+		Action:  "channels.update-member",
+		Summary: fmt.Sprintf("update member %s role to %s in channel %s", c.MembershipID, c.Role, c.ChannelID),
+		Preview: map[string]any{
+			"teamId":       c.TeamID,
+			"channelId":    c.ChannelID,
+			"membershipId": c.MembershipID,
+			"role":         c.Role,
+		},
+		Done: "Channel member role updated",
+	})
 }

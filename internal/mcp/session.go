@@ -12,17 +12,29 @@ const (
 	sessionDir  = ".a365"
 	sessionFile = "sessions.json"
 	sessionTTL  = 30 * time.Minute
+	toolsTTL    = 30 * time.Minute
 )
 
 // Concurrent probes share one file. Hold the lock across each entire
 // read-modify-write, not across network requests or between CLI processes.
 var sessionMu sync.Mutex
 
-// sessionEntry is a single cached MCP session.
-type sessionEntry struct {
-	SessionID string     `json:"sessionID"`
-	ExpiresAt time.Time  `json:"expiresAt"`
-	Tools     []ToolInfo `json:"tools,omitempty"`
+// endpointCache is what is cached about one endpoint. Its session and its tool
+// catalog are independent: a server need not issue a session, and a new
+// session does not change the tools.
+type endpointCache struct {
+	SessionID      string     `json:"sessionID,omitempty"`
+	ExpiresAt      time.Time  `json:"expiresAt,omitzero"`
+	Tools          []ToolInfo `json:"tools,omitempty"`
+	ToolsExpiresAt time.Time  `json:"toolsExpiresAt,omitzero"`
+}
+
+func (e endpointCache) hasSession() bool {
+	return e.SessionID != "" && time.Now().Before(e.ExpiresAt)
+}
+
+func (e endpointCache) hasTools() bool {
+	return len(e.Tools) > 0 && time.Now().Before(e.ToolsExpiresAt)
 }
 
 // sessionCachePath returns ~/.a365/sessions.json.
@@ -35,7 +47,7 @@ func sessionCachePath() (string, error) {
 }
 
 // loadAllSessions reads the entire session map from disk.
-func loadAllSessions() (map[string]sessionEntry, error) {
+func loadAllSessions() (map[string]endpointCache, error) {
 	path, err := sessionCachePath()
 	if err != nil {
 		return nil, err
@@ -46,7 +58,7 @@ func loadAllSessions() (map[string]sessionEntry, error) {
 		return nil, err
 	}
 
-	var sessions map[string]sessionEntry
+	var sessions map[string]endpointCache
 	if err := json.Unmarshal(data, &sessions); err != nil {
 		return nil, err
 	}
@@ -54,7 +66,7 @@ func loadAllSessions() (map[string]sessionEntry, error) {
 }
 
 // saveAllSessions writes the session map to disk.
-func saveAllSessions(sessions map[string]sessionEntry) error {
+func saveAllSessions(sessions map[string]endpointCache) error {
 	path, err := sessionCachePath()
 	if err != nil {
 		return err
@@ -83,46 +95,49 @@ func LoadSession(endpoint string) (string, bool) {
 		return "", false
 	}
 
-	entry, ok := sessions[endpoint]
-	if !ok {
+	entry := sessions[endpoint]
+	if !entry.hasSession() {
 		return "", false
 	}
-
-	if time.Now().After(entry.ExpiresAt) {
-		return "", false
-	}
-
 	return entry.SessionID, true
 }
 
 // SaveSession caches a session ID for the given endpoint with a 30-minute TTL.
 // Best-effort: errors are silently ignored.
 func SaveSession(endpoint, sessionID string) {
+	updateEndpoint(endpoint, func(e *endpointCache) {
+		e.SessionID, e.ExpiresAt = sessionID, time.Now().Add(sessionTTL)
+	})
+}
+
+// updateEndpoint changes one endpoint's cache, starting afresh when the file is
+// missing or unreadable, and drops the entry once it holds nothing current.
+func updateEndpoint(endpoint string, update func(*endpointCache)) {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
 
 	sessions, err := loadAllSessions()
-	if err != nil {
-		sessions = make(map[string]sessionEntry)
+	if err != nil || sessions == nil {
+		sessions = make(map[string]endpointCache)
 	}
-
-	sessions[endpoint] = sessionEntry{
-		SessionID: sessionID,
-		ExpiresAt: time.Now().Add(sessionTTL),
+	entry, existed := sessions[endpoint]
+	update(&entry)
+	switch {
+	case entry.hasSession() || entry.hasTools():
+		sessions[endpoint] = entry
+	case existed:
+		delete(sessions, endpoint)
+	default:
+		return
 	}
-
 	_ = saveAllSessions(sessions)
 }
 
-// ClearSessions removes the session cache file entirely.
+// ClearSessions removes every cached session and tool catalog.
 // Best-effort: errors are silently ignored.
 func ClearSessions() {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
-	clearSessionsLocked()
-}
-
-func clearSessionsLocked() {
 	path, err := sessionCachePath()
 	if err != nil {
 		return
@@ -130,30 +145,16 @@ func clearSessionsLocked() {
 	_ = os.Remove(path)
 }
 
-// ClearSession removes the cached session for a single endpoint.
-// Best-effort: errors are silently ignored.
+// ClearSession removes the cached session for a single endpoint, keeping its
+// tool catalog. Best-effort: errors are silently ignored.
 func ClearSession(endpoint string) {
-	sessionMu.Lock()
-	defer sessionMu.Unlock()
-
-	sessions, err := loadAllSessions()
-	if err != nil {
-		return
-	}
-	if _, ok := sessions[endpoint]; !ok {
-		return
-	}
-	delete(sessions, endpoint)
-	if len(sessions) == 0 {
-		clearSessionsLocked()
-		return
-	}
-	_ = saveAllSessions(sessions)
+	updateEndpoint(endpoint, func(e *endpointCache) {
+		e.SessionID, e.ExpiresAt = "", time.Time{}
+	})
 }
 
-// LoadTools returns cached tool schemas for the given endpoint if the session
-// is valid. Returns nil if the session is expired or has no cached tools.
-// Best-effort: errors return nil.
+// LoadTools returns the cached tool catalog for the given endpoint, or nil if
+// there is none or it has expired. Best-effort: errors return nil.
 func LoadTools(endpoint string) []ToolInfo {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
@@ -162,33 +163,16 @@ func LoadTools(endpoint string) []ToolInfo {
 	if err != nil {
 		return nil
 	}
-
-	entry, ok := sessions[endpoint]
-	if !ok || time.Now().After(entry.ExpiresAt) {
-		return nil
+	if entry := sessions[endpoint]; entry.hasTools() {
+		return entry.Tools
 	}
-
-	return entry.Tools
+	return nil
 }
 
-// SaveTools updates the cached tools for an existing session entry.
-// If no session exists for the endpoint, this is a no-op.
-// Best-effort: errors are silently ignored.
+// SaveTools caches the tool catalog for the given endpoint with a 30-minute
+// TTL. Best-effort: errors are silently ignored.
 func SaveTools(endpoint string, tools []ToolInfo) {
-	sessionMu.Lock()
-	defer sessionMu.Unlock()
-
-	sessions, err := loadAllSessions()
-	if err != nil {
-		return
-	}
-
-	entry, ok := sessions[endpoint]
-	if !ok || time.Now().After(entry.ExpiresAt) {
-		return
-	}
-
-	entry.Tools = tools
-	sessions[endpoint] = entry
-	_ = saveAllSessions(sessions)
+	updateEndpoint(endpoint, func(e *endpointCache) {
+		e.Tools, e.ToolsExpiresAt = tools, time.Now().Add(toolsTTL)
+	})
 }

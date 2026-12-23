@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // persistentTokenCacheName may be overridden at link time so development and
@@ -16,17 +17,22 @@ func persistentTokenCacheDisabled() bool {
 	return os.Getenv(disablePersistentTokenCacheEnv) == "1"
 }
 
-func tokenCacheNamesForCleanup() []string {
-	names := []string{persistentTokenCacheName}
-	for _, name := range []string{"a365", "a365-dev"} {
-		seen := false
-		for _, existing := range names {
-			if existing == name {
-				seen = true
-				break
-			}
-		}
-		if !seen {
+// tokenCacheInUse names the OS-backed cache this process keeps tokens in, or
+// is empty when it keeps them in memory only.
+func tokenCacheInUse() string {
+	if !tokenCacheSupported || persistentTokenCacheDisabled() {
+		return ""
+	}
+	return persistentTokenCacheName
+}
+
+// tokenCacheNamesForCleanup returns the caches to clear on logout: the ones
+// saved logins name, this build's own, and the two standard names, which
+// logins saved by older versions used without recording it.
+func tokenCacheNamesForCleanup(recorded ...string) []string {
+	var names []string
+	for _, name := range append(recorded, persistentTokenCacheName, "a365", "a365-dev") {
+		if !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}

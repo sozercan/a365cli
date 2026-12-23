@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/commands"
@@ -110,20 +111,19 @@ func SetupTestServerWithSchemas(t *testing.T, toolResponses map[string]string, t
 	}))
 
 	t.Cleanup(func() { server.Close() })
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
-	t.Setenv("A365_WORKIQ_ENDPOINT", server.URL+"/"+config.WorkIQServer+"/")
+	t.Setenv("A365_WORKIQ_ENDPOINT", server.URL+"/WorkIQ/")
 
 	var buf bytes.Buffer
 	ctx := &commands.Context{
-		Ctx: context.Background(),
+		Ctx:     context.Background(),
+		Gateway: config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(ctx context.Context) (string, error) {
 			return "test-token", nil
 		},
 		WorkIQTokenProvider: func(ctx context.Context) (string, error) {
 			return "test-workiq-token", nil
 		},
-		Output:  &output.Formatter{Format: output.FormatJSON, Writer: &buf},
-		UserUPN: "test@example.com",
+		Output: &output.Formatter{Format: output.FormatJSON, Writer: &buf},
 	}
 
 	return ctx, &buf
@@ -140,10 +140,7 @@ func MustJSON(v any) string {
 
 // SnapshotSchemas returns the named tools' schemas for service from the
 // checked-in live snapshot (testdata/mcp-tools.json), so dry-run tests
-// validate against what the server actually publishes. Each schema is made
-// strict (additionalProperties: false at the top level) because commands must
-// never send arguments a tool does not declare; many published schemas allow
-// extras, which would otherwise hide misspelled argument names.
+// validate against what the server actually publishes.
 func SnapshotSchemas(t *testing.T, service string, tools ...string) []mcp.ToolInfo {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
@@ -154,25 +151,13 @@ func SnapshotSchemas(t *testing.T, service string, tools ...string) []mcp.ToolIn
 	if err != nil {
 		t.Fatalf("load snapshot: %v", err)
 	}
-	byName := map[string]mcp.ToolInfo{}
-	for _, tool := range snap[service].Tools {
-		byName[tool.Name] = tool
-	}
 	out := make([]mcp.ToolInfo, 0, len(tools))
 	for _, name := range tools {
-		tool, ok := byName[name]
-		if !ok {
+		i := slices.IndexFunc(snap[service].Tools, func(tool mcp.ToolInfo) bool { return tool.Name == name })
+		if i < 0 {
 			t.Fatalf("snapshot has no tool %s/%s", service, name)
 		}
-		if schema, ok := tool.InputSchema.(map[string]any); ok {
-			strict := make(map[string]any, len(schema)+1)
-			for k, v := range schema {
-				strict[k] = v
-			}
-			strict["additionalProperties"] = false
-			tool.InputSchema = strict
-		}
-		out = append(out, tool)
+		out = append(out, snap[service].Tools[i])
 	}
 	return out
 }

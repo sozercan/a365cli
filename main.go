@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
+	"reflect"
 
 	"github.com/alecthomas/kong"
 	"github.com/sozercan/a365cli/internal/auth"
@@ -87,6 +87,22 @@ type CLI struct {
 	Version kong.VersionFlag `help:"Show version" short:"V"`
 }
 
+// AfterApply refuses a list option that was given but is empty, as
+// `--bcc "$BCC"` is when BCC is unset. Options tagged clearable take an empty
+// list to mean "none".
+func (c *CLI) AfterApply(parsed *kong.Context) error {
+	for _, element := range parsed.Path {
+		flag := element.Flag
+		if flag == nil || flag.Target.Kind() != reflect.Slice || flag.Tag.Has("clearable") {
+			continue
+		}
+		if flag.Target.Len() == 0 {
+			return fmt.Errorf("--%s: must not be empty; leave it out if it does not apply", flag.Name)
+		}
+	}
+	return nil
+}
+
 func main() {
 	cli := CLI{}
 
@@ -113,14 +129,6 @@ func main() {
 	if cli.TenantID == "" && fileCfg.TenantID != "" {
 		cli.TenantID = fileCfg.TenantID
 	}
-	endpointTenantID := config.ResolveEndpointTenantID(cli.TenantID, auth.GetCachedTenantID())
-	if endpointTenantID != "" {
-		// Keep endpoint routing separate from the authority tenant, which may be
-		// an alias such as "organizations".
-		_ = os.Setenv(config.ResolvedTenantEnv, endpointTenantID)
-	} else {
-		_ = os.Unsetenv(config.ResolvedTenantEnv)
-	}
 	if cli.Output == "" && !cli.JSON && !cli.Plain && fileCfg.Output != "" {
 		switch fileCfg.Output {
 		case "json":
@@ -131,17 +139,10 @@ func main() {
 			cli.Output = "table"
 		}
 	}
-	if os.Getenv("A365_ENDPOINT") == "" && fileCfg.Endpoint != "" {
-		if err := config.ValidateEndpointURL(fileCfg.Endpoint); err != nil {
-			output.PrintError("ignoring invalid configured endpoint %q: %v", fileCfg.Endpoint, err)
-		} else {
-			os.Setenv("A365_ENDPOINT", fileCfg.Endpoint)
-		}
-	}
-
 	// Build shared context
 	ctx := &commands.Context{
 		Ctx:      context.Background(),
+		Gateway:  resolveGateway(os.Getenv("A365_ENDPOINT"), fileCfg.Endpoint, cli.TenantID),
 		Output:   output.NewFormatter(resolveOutputFormat(cli.Output, cli.JSON, cli.Plain)),
 		Verbose:  cli.Verbose,
 		ClientID: cli.ClientID,
@@ -151,19 +152,7 @@ func main() {
 		DryRun:   cli.DryRun,
 	}
 
-	// For non-auth, non-completion, non-config commands, ensure authentication
-	cmd := kongCtx.Command()
-	authRequired := requiresAuth(cmd) || (cmd == "api servers" && cli.API.Servers.Probe)
-	// Raw explorer calls to Work IQ get their own token, like workiq commands.
-	if targetsWorkIQ(cmd, cli.API.Tools.Service, cli.API.Call.Service) {
-		authRequired = false
-	}
-	if err := prepareAuthenticatedCommand(ctx, authRequired, os.Getenv("A365_ENDPOINT"), endpointTenantID); err != nil {
-		output.PrintError("%v", err)
-		os.Exit(1)
-	}
-
-	// Run the selected command
+	// Commands sign in as the services they call require; see Context.Connect.
 	err := kongCtx.Run(ctx)
 	if err != nil {
 		output.PrintError("%v", err)
@@ -171,21 +160,25 @@ func main() {
 	}
 }
 
-func prepareAuthenticatedCommand(ctx *commands.Context, authRequired bool, endpointOverride, endpointTenantID string) error {
-	if !authRequired {
-		return nil
+// resolveGateway decides where agent365 gateway requests go. override
+// (A365_ENDPOINT) wins over the config file's endpoint. tenant is the sign-in
+// tenant, from which the directory to route to follows.
+func resolveGateway(override, configured, tenant string) config.Gateway {
+	gateway := config.Gateway{ServersURL: override}
+	if override == "" && configured != "" {
+		if err := config.ValidateEndpointURL(configured); err != nil {
+			output.PrintError("ignoring invalid configured endpoint %q: %v", configured, err)
+		} else {
+			gateway.ServersURL = configured
+		}
 	}
-	if err := ctx.EnsureAuth(); err != nil {
-		return err
+	// An unreadable login is reported by the command that needs it.
+	var loginTenant, loginDirectory string
+	if login, err := auth.GatewayProfile("").Login(); err == nil {
+		loginTenant, loginDirectory = login.RequestedTenant, login.TenantID
 	}
-	return validateServiceTenant(endpointOverride, endpointTenantID)
-}
-
-func validateServiceTenant(endpointOverride, endpointTenantID string) error {
-	if endpointOverride == "" && endpointTenantID == "" {
-		return fmt.Errorf("a concrete Directory tenant ID is required for Agent 365 endpoints; set A365_TENANT_ID to the tenant GUID or remove a domain-valued override and sign in again")
-	}
-	return nil
+	gateway.DirectoryID = config.ResolveDirectoryID(tenant, loginTenant, loginDirectory)
+	return gateway
 }
 
 // resolveOutputFormat merges the new --output flag with the legacy --json/--plain booleans.
@@ -200,27 +193,4 @@ func resolveOutputFormat(outputFlag string, jsonFlag, plainFlag bool) string {
 		return "tsv"
 	}
 	return "table"
-}
-
-// targetsWorkIQ reports whether an api tools/call command addresses Work IQ,
-// which does not need the agent365 gateway sign-in.
-func targetsWorkIQ(cmd, toolsService, callService string) bool {
-	switch {
-	case strings.HasPrefix(cmd, "api tools "):
-		return config.ResolveServer(toolsService) == config.WorkIQServer
-	case strings.HasPrefix(cmd, "api call "):
-		return config.ResolveServer(callService) == config.WorkIQServer
-	}
-	return false
-}
-
-func requiresAuth(cmd string) bool {
-	return cmd != "auth login" &&
-		cmd != "auth status" &&
-		cmd != "auth logout" &&
-		cmd != "auth token" &&
-		cmd != "completion <shell>" &&
-		!strings.HasPrefix(cmd, "config ") &&
-		!strings.HasPrefix(cmd, "workiq ") &&
-		cmd != "api servers"
 }

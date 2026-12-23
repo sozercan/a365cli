@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/commands"
+	"github.com/sozercan/a365cli/internal/output"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
 
@@ -128,8 +129,8 @@ func TestMailUpdateCmd_DryRunValidatesActualArgs(t *testing.T) {
 
 	cmd := &MailUpdateCmd{
 		ID:         "msg-001",
-		Subject:    "Updated confidential subject",
-		Body:       "Updated private body",
+		Subject:    new("Updated confidential subject"),
+		Body:       new("Updated private body"),
 		Importance: "High",
 		Categories: []string{"Internal", "Review"},
 	}
@@ -142,7 +143,7 @@ func TestMailUpdateCmd_DryRunValidatesActualArgs(t *testing.T) {
 	if result["categories_count"] != float64(len(cmd.Categories)) {
 		t.Errorf("expected categories_count=%d, got %v", len(cmd.Categories), result["categories_count"])
 	}
-	assertOutputOmits(t, buf.String(), cmd.Subject, cmd.Body)
+	assertOutputOmits(t, buf.String(), *cmd.Subject, *cmd.Body)
 }
 
 func TestMailUploadCmd_LargeDryRunUsesLargeToolSchemaAndRedactsContent(t *testing.T) {
@@ -263,8 +264,8 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 					To:        []string{"alice@contoso.com"},
 					CC:        []string{"bob@contoso.com"},
 					BCC:       []string{"carol@contoso.com"},
-					Subject:   "Private updated draft subject",
-					Body:      "Private updated draft body",
+					Subject:   new("Private updated draft subject"),
+					Body:      new("Private updated draft body"),
 				}).Run(ctx)
 			},
 			forbidden: []string{
@@ -279,8 +280,9 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 			name:     "reply with full thread",
 			toolName: "ReplyWithFullThread",
 			run: func(ctx *commands.Context) error {
-				return (&MailReplyThreadCmd{MessageID: "msg-001"}).Run(ctx)
+				return (&MailReplyThreadCmd{MessageID: "msg-001", Comment: "Private thread text"}).Run(ctx)
 			},
+			forbidden: []string{"Private thread text"},
 		},
 		{
 			name:     "reply all with full thread",
@@ -293,7 +295,7 @@ func TestMailOtherMutationDryRunsValidateActualArgs(t *testing.T) {
 			name:     "forward with full thread",
 			toolName: "ForwardMessageWithFullThread",
 			run: func(ctx *commands.Context) error {
-				return (&MailForwardThreadCmd{MessageID: "msg-001"}).Run(ctx)
+				return (&MailForwardThreadCmd{MailForwardCmd{ID: "msg-001", To: []string{"alice@contoso.com"}}}).Run(ctx)
 			},
 		},
 	}
@@ -345,5 +347,80 @@ func assertOutputOmits(t *testing.T, output string, forbidden ...string) {
 		if value != "" && strings.Contains(output, value) {
 			t.Errorf("dry-run output leaked %q: %s", value, output)
 		}
+	}
+}
+
+func TestSearchParameters(t *testing.T) {
+	for query, want := range map[string]string{
+		"":                               "",
+		"$orderBy=receivedDateTime desc": "?$orderBy=receivedDateTime desc",
+		"budget":                         `?$search="budget"`,
+		`subject:"q3 plan"`:              `?$search="subject:\"q3 plan\""`,
+		"$500 invoice":                   `?$search="$500 invoice"`,
+		"R&D 50%":                        `?$search="R%26D 50%25"`,
+		"?$filter=isRead eq false":       "?$filter=isRead eq false",
+		"$filter=isRead eq false&$top=5": "?$filter=isRead eq false&$top=5",
+	} {
+		if got := searchParameters(query); got != want {
+			t.Errorf("searchParameters(%q) = %s, want %s", query, got, want)
+		}
+	}
+}
+
+func TestTopParameter(t *testing.T) {
+	for query, want := range map[string]bool{
+		"?$top=5":                         true,
+		"$top=5":                          true,
+		"?$filter=isRead eq false&$Top=5": true,
+		"documentation for $top= queries": false,
+		"what does ?$top=5 do":            false,
+		"a&$top=5":                        false,
+	} {
+		if got := topParameter.MatchString(searchParameters(query)); got != want {
+			t.Errorf("%q: has a $top parameter = %v, want %v", query, got, want)
+		}
+	}
+}
+
+// The user must be able to tell a sent reply from a saved draft.
+func TestReplyReportsWhatHappened(t *testing.T) {
+	for _, tt := range []struct {
+		cmd  interface{ Run(*commands.Context) error }
+		want string
+	}{
+		{&MailReplyCmd{ID: "m", Comment: "x", Send: true}, "Reply sent"},
+		{&MailReplyCmd{ID: "m", Comment: "x"}, "Reply draft created"},
+		{&MailReplyThreadCmd{MessageID: "m"}, "Reply with full thread draft created"},
+		{&MailReplyAllThreadCmd{MessageID: "m", Send: true}, "Reply-all with full thread sent"},
+	} {
+		ctx, buf := testutil.SetupTestServer(t, map[string]string{"ReplyWithFullThread": `{"id":"draft-1"}`})
+		ctx.Output.Format = output.FormatHuman
+		if err := tt.cmd.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(buf.String(), tt.want) {
+			t.Errorf("%T printed %q, want %q", tt.cmd, buf.String(), tt.want)
+		}
+		if _, isDraft := tt.cmd.(*MailReplyThreadCmd); isDraft && !strings.Contains(buf.String(), "draft-1") {
+			t.Errorf("output %q is missing the draft's ID", buf.String())
+		}
+	}
+}
+
+// --max follows pages, but a query that sets $top asked for that many.
+func TestMailSearchPaging(t *testing.T) {
+	// The server answers every request alike: one message and the same link.
+	ctx, buf := testutil.SetupTestServer(t, map[string]string{
+		"SearchMessagesQueryParameters": `{"value":[{"id":"m"}],"@odata.nextLink":"next"}`,
+	})
+	if err := (&MailSearchCmd{Query: "budget", Max: 3}).Run(ctx); err == nil || !strings.Contains(err.Error(), "does not end") {
+		t.Errorf("phrase: err = %v, want the repeated page noticed", err)
+	}
+	if err := (&MailSearchCmd{Query: "?$top=1", Max: 3}).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var result struct{ Messages []any }
+	if err := json.Unmarshal(buf.Bytes(), &result); err != nil || len(result.Messages) != 1 {
+		t.Errorf("$top=1: %d messages (err %v), want 1", len(result.Messages), err)
 	}
 }

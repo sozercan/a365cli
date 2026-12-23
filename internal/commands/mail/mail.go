@@ -2,6 +2,8 @@ package mail
 
 import (
 	"fmt"
+	"regexp"
+	"strings"
 
 	"github.com/sozercan/a365cli/internal/commands"
 	"github.com/sozercan/a365cli/internal/config"
@@ -33,31 +35,54 @@ type MailCmd struct {
 	ForwardThread  MailForwardThreadCmd  `cmd:"" name:"forward-thread" help:"Forward with full conversation thread"`
 }
 
-func mailEndpoint() string {
-	return config.Endpoint("mail")
-}
+var mailService = config.MustService("mail")
 
 // MailSearchCmd searches emails with OData query parameters.
 type MailSearchCmd struct {
-	Query string `arg:"" help:"Search term or OData query parameters (e.g. 'budget' or '?$search=\\\"budget\\\"' or '?$filter=isRead eq false')"`
+	Query string `arg:"" help:"Search phrase (e.g. budget, or from:alice), or OData query parameters starting with ? (e.g. '?$filter=isRead eq false')"`
 	Max   int    `help:"Maximum number of results" default:"20"`
 }
 
 func (c *MailSearchCmd) Run(ctx *commands.Context) error {
-	// Auto-wrap bare search terms into OData $search query parameters.
-	// If the user provides a raw OData string (starting with ? or $), pass it through.
-	query := c.Query
-	if query != "" && query[0] != '?' && query[0] != '$' {
-		query = `?$search="` + query + `"`
+	query := searchParameters(c.Query)
+	paging := commands.Paging{CursorArg: "nextLink"}
+	if topParameter.MatchString(query) {
+		paging = commands.Paging{} // the query itself says how many to get
 	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "SearchMessagesQueryParameters", "search", map[string]any{
+	page, err := ctx.ReadList(mailService, "SearchMessagesQueryParameters", "search", map[string]any{
 		"queryParameters": query,
-	})
+	}, "messages", paging, c.Max)
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintListFromData("messages", output.MailColumns, data, c.Max, "messages", "value")
+	return ctx.Output.PrintPage("messages", output.MailColumns, page)
+}
+
+// odataParameter matches the start of a raw OData query, with or without its
+// leading "?". A bare "$" is not enough: "$500 invoice" is a phrase.
+var odataParameter = regexp.MustCompile(`(?i)^(\?|\$(count|expand|filter|orderby|search|select|skip|skiptoken|top)=)`)
+
+// topParameter matches $top given as a parameter, not as text in a phrase:
+// there the "&" that would introduce it is escaped.
+var topParameter = regexp.MustCompile(`(?i)(^\?|&)(\$|%24)top=`)
+
+// phraseEscaper quotes a phrase inside $search="..." and keeps it from being
+// read as further query parameters.
+var phraseEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%25", "&", "%26", "#", "%23", "+", "%2B")
+
+// searchParameters returns the OData query for a search. Raw parameters are
+// passed through; anything else is a phrase for $search.
+func searchParameters(query string) string {
+	switch {
+	case query == "":
+		return "" // no search: the server lists recent messages
+	case !odataParameter.MatchString(query):
+		return `?$search="` + phraseEscaper.Replace(query) + `"`
+	case strings.HasPrefix(query, "?"):
+		return query
+	default:
+		return "?" + query
+	}
 }
 
 // MailSearchNLCmd searches emails with natural language.
@@ -66,7 +91,7 @@ type MailSearchNLCmd struct {
 }
 
 func (c *MailSearchNLCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(mailEndpoint(), "SearchMessages", "search", map[string]any{
+	data, err := ctx.Read(mailService, "SearchMessages", "search", map[string]any{
 		"message": c.Query,
 	})
 	if err != nil {
@@ -81,7 +106,7 @@ type MailGetCmd struct {
 }
 
 func (c *MailGetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(mailEndpoint(), "GetMessage", "get message", map[string]any{
+	data, err := ctx.Read(mailService, "GetMessage", "get message", map[string]any{
 		"id": c.ID,
 	})
 	if err != nil {
@@ -112,102 +137,108 @@ func (c *MailSendCmd) Run(ctx *commands.Context) error {
 		args["bcc"] = c.BCC
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "SendEmailWithAttachments",
-			fmt.Sprintf("send email to %d recipient(s)", len(c.To)),
-			map[string]any{
-				"action":      "mail.send",
-				"to_count":    len(c.To),
-				"cc_count":    len(c.CC),
-				"bcc_count":   len(c.BCC),
-				"subject_len": len(c.Subject),
-				"body_len":    len(c.Body),
-			},
-			args,
-		)
-	}
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    "SendEmailWithAttachments",
+		Args:    args,
+		Action:  "mail.send",
+		Summary: fmt.Sprintf("send email to %d recipient(s)", len(c.To)),
+		Preview: map[string]any{
+			"to_count":    len(c.To),
+			"cc_count":    len(c.CC),
+			"bcc_count":   len(c.BCC),
+			"subject_len": len(c.Subject),
+			"body_len":    len(c.Body),
+		},
+		Done: "Email sent",
+	})
+}
 
-	data, err := ctx.CallToolData(mailEndpoint(), "SendEmailWithAttachments", "send email", args)
-	if err != nil {
-		return err
+// replyKind is one of the server's reply tools. They differ in who is answered
+// and how the conversation is quoted; what they do is the same.
+type replyKind struct {
+	tool, action, name string
+	idArg, commentArg  string
+}
+
+var (
+	plainReply     = replyKind{"ReplyToMessage", "mail.reply", "reply", "id", "comment"}
+	plainReplyAll  = replyKind{"ReplyAllToMessage", "mail.reply-all", "reply-all", "id", "comment"}
+	threadReply    = replyKind{"ReplyWithFullThread", "mail.reply-thread", "reply with full thread", "messageId", "introComment"}
+	threadReplyAll = replyKind{"ReplyAllWithFullThread", "mail.reply-all-thread", "reply-all with full thread", "messageId", "introComment"}
+)
+
+// run answers a message. The server only drafts a reply unless told to send
+// it, so whether it was sent is always stated, to the server and the user.
+func (k replyKind) run(ctx *commands.Context, id, comment string, send bool) error {
+	args := map[string]any{k.idArg: id, "sendImmediately": send}
+	if comment != "" {
+		args[k.commentArg] = comment
 	}
-	return ctx.Output.PrintMutation("Email sent", data)
+	name := strings.ToUpper(k.name[:1]) + k.name[1:]
+	summary, done := fmt.Sprintf("%s to message %s", k.name, id), name+" sent"
+	if !send {
+		summary, done = "draft a "+summary, name+" draft created; send it with 'a365 mail send-draft'"
+	}
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    k.tool,
+		Args:    args,
+		Action:  k.action,
+		Summary: summary,
+		Preview: map[string]any{
+			k.idArg:            id,
+			"comment_len":      len(comment),
+			"send_immediately": send,
+		},
+		Done:       done,
+		ShowResult: !send, // the draft's ID is needed to send it
+	})
 }
 
 // MailReplyCmd replies to an email.
 type MailReplyCmd struct {
 	ID      string `arg:"" help:"Message ID to reply to"`
 	Comment string `arg:"" help:"Reply text"`
-	Send    bool   `help:"Send immediately (otherwise creates draft)" default:"true"`
+	Send    bool   `help:"Send immediately (--no-send creates a draft)" default:"true" negatable:""`
 }
 
 func (c *MailReplyCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
-		"id":              c.ID,
-		"comment":         c.Comment,
-		"sendImmediately": c.Send,
-	}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "ReplyToMessage",
-			fmt.Sprintf("reply to message %s", c.ID),
-			map[string]any{
-				"action":           "mail.reply",
-				"id":               c.ID,
-				"comment_len":      len(c.Comment),
-				"send_immediately": c.Send,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "ReplyToMessage", "reply", args)
-	if err != nil {
-		return err
-	}
-	msg := "Reply sent"
-	if !c.Send {
-		msg = "Reply draft created"
-	}
-	return ctx.Output.PrintMutation(msg, data)
+	return plainReply.run(ctx, c.ID, c.Comment, c.Send)
 }
 
 // MailReplyAllCmd replies all to an email.
 type MailReplyAllCmd struct {
 	ID      string `arg:"" help:"Message ID to reply-all to"`
 	Comment string `arg:"" help:"Reply text"`
-	Send    bool   `help:"Send immediately (otherwise creates draft)" default:"true"`
+	Send    bool   `help:"Send immediately (--no-send creates a draft)" default:"true" negatable:""`
 }
 
 func (c *MailReplyAllCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
-		"id":              c.ID,
-		"comment":         c.Comment,
-		"sendImmediately": c.Send,
-	}
+	return plainReplyAll.run(ctx, c.ID, c.Comment, c.Send)
+}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "ReplyAllToMessage",
-			fmt.Sprintf("reply-all to message %s", c.ID),
-			map[string]any{
-				"action":           "mail.reply-all",
-				"id":               c.ID,
-				"comment_len":      len(c.Comment),
-				"send_immediately": c.Send,
-			},
-			args,
-		)
-	}
+// MailReplyThreadCmd replies with the full conversation thread quoted. It
+// drafts by default, because it may be run with no text of its own.
+type MailReplyThreadCmd struct {
+	MessageID string `arg:"" help:"Message ID to reply to"`
+	Comment   string `arg:"" optional:"" help:"Reply text placed above the thread"`
+	Send      bool   `help:"Send immediately (otherwise creates a draft)"`
+}
 
-	data, err := ctx.CallToolData(mailEndpoint(), "ReplyAllToMessage", "reply-all", args)
-	if err != nil {
-		return err
-	}
-	msg := "Reply-all sent"
-	if !c.Send {
-		msg = "Reply-all draft created"
-	}
-	return ctx.Output.PrintMutation(msg, data)
+func (c *MailReplyThreadCmd) Run(ctx *commands.Context) error {
+	return threadReply.run(ctx, c.MessageID, c.Comment, c.Send)
+}
+
+// MailReplyAllThreadCmd replies-all with the full conversation thread quoted.
+type MailReplyAllThreadCmd struct {
+	MessageID string `arg:"" help:"Message ID to reply-all to"`
+	Comment   string `arg:"" optional:"" help:"Reply text placed above the thread"`
+	Send      bool   `help:"Send immediately (otherwise creates a draft)"`
+}
+
+func (c *MailReplyAllThreadCmd) Run(ctx *commands.Context) error {
+	return threadReplyAll.run(ctx, c.MessageID, c.Comment, c.Send)
 }
 
 // MailForwardCmd forwards an email.
@@ -218,6 +249,19 @@ type MailForwardCmd struct {
 }
 
 func (c *MailForwardCmd) Run(ctx *commands.Context) error {
+	return c.forward(ctx, "ForwardMessage", "mail.forward", "id", "forward", "Email forwarded")
+}
+
+// MailForwardThreadCmd forwards a message with its full conversation thread.
+type MailForwardThreadCmd struct {
+	MailForwardCmd `embed:""`
+}
+
+func (c *MailForwardThreadCmd) Run(ctx *commands.Context) error {
+	return c.forward(ctx, "ForwardMessageWithFullThread", "mail.forward-thread", "messageId", "forward with full thread", "Email forwarded with full thread")
+}
+
+func (c *MailForwardCmd) forward(ctx *commands.Context, tool, action, idKey, name, done string) error {
 	args := map[string]any{
 		"messageId":    c.ID,
 		"additionalTo": c.To,
@@ -225,25 +269,19 @@ func (c *MailForwardCmd) Run(ctx *commands.Context) error {
 	if c.Comment != "" {
 		args["introComment"] = c.Comment
 	}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "ForwardMessage",
-			fmt.Sprintf("forward message %s to %d recipient(s)", c.ID, len(c.To)),
-			map[string]any{
-				"action":            "mail.forward",
-				"id":                c.ID,
-				"recipient_count":   len(c.To),
-				"intro_comment_len": len(c.Comment),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "ForwardMessage", "forward", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Email forwarded", data)
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    tool,
+		Args:    args,
+		Action:  action,
+		Summary: fmt.Sprintf("%s message %s to %d recipient(s)", name, c.ID, len(c.To)),
+		Preview: map[string]any{
+			idKey:               c.ID,
+			"recipient_count":   len(c.To),
+			"intro_comment_len": len(c.Comment),
+		},
+		Done: done,
+	})
 }
 
 // MailDeleteCmd deletes an email.
@@ -254,22 +292,15 @@ type MailDeleteCmd struct {
 func (c *MailDeleteCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"id": c.ID}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "DeleteMessage",
-			fmt.Sprintf("delete message %s", c.ID),
-			map[string]any{"action": "mail.delete", "id": c.ID},
-			args,
-		)
-	}
-	if err := ctx.Confirm(fmt.Sprintf("delete email %s", c.ID)); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "DeleteMessage", "delete", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Email deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    "DeleteMessage",
+		Args:    args,
+		Action:  "mail.delete",
+		Summary: fmt.Sprintf("delete message %s", c.ID),
+		Preview: map[string]any{"id": c.ID},
+		Done:    "Email deleted",
+	})
 }
 
 // MailFlagCmd flags or unflags an email.
@@ -284,19 +315,15 @@ func (c *MailFlagCmd) Run(ctx *commands.Context) error {
 		"flagStatus": c.Status,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "FlagEmail",
-			fmt.Sprintf("flag email %s as %s", c.ID, c.Status),
-			map[string]any{"action": "mail.flag", "messageId": c.ID, "flagStatus": c.Status},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "FlagEmail", "flag", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation(fmt.Sprintf("Email flagged as %s", c.Status), data)
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    "FlagEmail",
+		Args:    args,
+		Action:  "mail.flag",
+		Summary: fmt.Sprintf("flag email %s as %s", c.ID, c.Status),
+		Preview: map[string]any{"messageId": c.ID, "flagStatus": c.Status},
+		Done:    fmt.Sprintf("Email flagged as %s", c.Status),
+	})
 }
 
 // MailDraftCmd creates a draft email.
@@ -322,24 +349,20 @@ func (c *MailDraftCmd) Run(ctx *commands.Context) error {
 		args["cc"] = c.CC
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "CreateDraftMessage", "create draft email",
-			map[string]any{
-				"action":      "mail.draft",
-				"to_count":    len(c.To),
-				"cc_count":    len(c.CC),
-				"subject_len": len(c.Subject),
-				"body_len":    len(c.Body),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "CreateDraftMessage", "create draft", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Draft created", data)
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    "CreateDraftMessage",
+		Args:    args,
+		Action:  "mail.draft",
+		Summary: "create draft email",
+		Preview: map[string]any{
+			"to_count":    len(c.To),
+			"cc_count":    len(c.CC),
+			"subject_len": len(c.Subject),
+			"body_len":    len(c.Body),
+		},
+		Done: "Draft created",
+	})
 }
 
 // MailSendDraftCmd sends a draft email.
@@ -350,19 +373,15 @@ type MailSendDraftCmd struct {
 func (c *MailSendDraftCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"id": c.ID}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "SendDraftMessage",
-			fmt.Sprintf("send draft %s", c.ID),
-			map[string]any{"action": "mail.send-draft", "id": c.ID},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "SendDraftMessage", "send draft", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Draft sent", data)
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    "SendDraftMessage",
+		Args:    args,
+		Action:  "mail.send-draft",
+		Summary: fmt.Sprintf("send draft %s", c.ID),
+		Preview: map[string]any{"id": c.ID},
+		Done:    "Draft sent",
+	})
 }
 
 // MailAttachmentsCmd lists attachments on an email.
@@ -371,7 +390,7 @@ type MailAttachmentsCmd struct {
 }
 
 func (c *MailAttachmentsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(mailEndpoint(), "GetAttachments", "get attachments", map[string]any{
+	data, err := ctx.Read(mailService, "GetAttachments", "get attachments", map[string]any{
 		"messageId": c.ID,
 	})
 	if err != nil {
@@ -382,50 +401,38 @@ func (c *MailAttachmentsCmd) Run(ctx *commands.Context) error {
 
 // MailUpdateCmd updates an existing email.
 type MailUpdateCmd struct {
-	ID         string   `arg:"" help:"Message ID"`
-	Subject    string   `help:"New subject" optional:""`
-	Body       string   `help:"New body" optional:""`
-	Importance string   `help:"Importance: Low, Normal, or High" optional:""`
-	Categories []string `help:"Categories to set" optional:""`
+	ID         string            `arg:"" help:"Message ID"`
+	Subject    *string           `help:"New subject (empty to clear it)" optional:""`
+	Body       *string           `help:"New body (empty to clear it)" optional:""`
+	Importance commands.NonEmpty `help:"Importance: Low, Normal, or High" optional:""`
+	Categories []string          `help:"Categories to set (empty to remove them all)" optional:"" clearable:""`
 }
 
 func (c *MailUpdateCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
-		"id": c.ID,
-	}
-	if c.Subject != "" {
-		args["subject"] = c.Subject
-	}
-	if c.Body != "" {
-		args["body"] = c.Body
-	}
-	if c.Importance != "" {
-		args["importance"] = c.Importance
-	}
-	if len(c.Categories) > 0 {
-		args["categories"] = c.Categories
-	}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "UpdateMessage",
-			fmt.Sprintf("update message %s", c.ID),
-			map[string]any{
-				"action":           "mail.update",
-				"id":               c.ID,
-				"subject_len":      len(c.Subject),
-				"body_len":         len(c.Body),
-				"importance":       c.Importance,
-				"categories_count": len(c.Categories),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "UpdateMessage", "update message", args)
+	args, err := commands.Changes(map[string]any{"id": c.ID}, func(args map[string]any) {
+		commands.SetGiven(args, "subject", c.Subject)
+		commands.SetGiven(args, "body", c.Body)
+		commands.SetNonEmpty(args, "importance", c.Importance)
+		commands.SetList(args, "categories", c.Categories)
+	}, "--subject, --body, --importance, or --categories")
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Email updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    "UpdateMessage",
+		Args:    args,
+		Action:  "mail.update",
+		Summary: fmt.Sprintf("update message %s", c.ID),
+		Preview: map[string]any{
+			"id":               c.ID,
+			"subject_len":      commands.Length(c.Subject),
+			"body_len":         commands.Length(c.Body),
+			"importance":       string(c.Importance),
+			"categories_count": len(c.Categories),
+		},
+		Done: "Email updated",
+	})
 }
 
 // MailDownloadCmd downloads an attachment from a message.
@@ -435,7 +442,7 @@ type MailDownloadCmd struct {
 }
 
 func (c *MailDownloadCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(mailEndpoint(), "DownloadAttachment", "download attachment", map[string]any{
+	data, err := ctx.Read(mailService, "DownloadAttachment", "download attachment", map[string]any{
 		"messageId":    c.MessageID,
 		"attachmentId": c.AttachmentID,
 	})
@@ -464,25 +471,20 @@ func (c *MailUploadCmd) Run(ctx *commands.Context) error {
 		"contentBase64": c.ContentBase64,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), toolName,
-			fmt.Sprintf("upload attachment to message %s", c.MessageID),
-			map[string]any{
-				"action":             "mail.upload-attachment",
-				"messageId":          c.MessageID,
-				"file_name_len":      len(c.FileName),
-				"content_base64_len": len(c.ContentBase64),
-				"large":              c.Large,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), toolName, "upload attachment", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Attachment uploaded", data)
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    toolName,
+		Args:    args,
+		Action:  "mail.upload-attachment",
+		Summary: fmt.Sprintf("upload attachment to message %s", c.MessageID),
+		Preview: map[string]any{
+			"messageId":          c.MessageID,
+			"file_name_len":      len(c.FileName),
+			"content_base64_len": len(c.ContentBase64),
+			"large":              c.Large,
+		},
+		Done: "Attachment uploaded",
+	})
 }
 
 // MailDeleteAttachCmd deletes an attachment from a message.
@@ -497,75 +499,54 @@ func (c *MailDeleteAttachCmd) Run(ctx *commands.Context) error {
 		"attachmentId": c.AttachmentID,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "DeleteAttachment",
-			fmt.Sprintf("delete attachment %s from message %s", c.AttachmentID, c.MessageID),
-			map[string]any{"action": "mail.delete-attachment", "messageId": c.MessageID, "attachmentId": c.AttachmentID},
-			args,
-		)
-	}
-	if err := ctx.Confirm(fmt.Sprintf("delete attachment %s from message %s", c.AttachmentID, c.MessageID)); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "DeleteAttachment", "delete attachment", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Attachment deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    "DeleteAttachment",
+		Args:    args,
+		Action:  "mail.delete-attachment",
+		Summary: fmt.Sprintf("delete attachment %s from message %s", c.AttachmentID, c.MessageID),
+		Preview: map[string]any{"messageId": c.MessageID, "attachmentId": c.AttachmentID},
+		Done:    "Attachment deleted",
+	})
 }
 
 // MailUpdateDraftCmd updates a draft email.
 type MailUpdateDraftCmd struct {
 	MessageID string   `arg:"" help:"Draft message ID"`
-	To        []string `help:"To recipients" optional:""`
-	CC        []string `help:"CC recipients" optional:""`
-	BCC       []string `help:"BCC recipients" optional:""`
-	Subject   string   `help:"New subject" optional:""`
-	Body      string   `help:"New body" optional:""`
+	To        []string `help:"To recipients (empty to remove them all)" optional:"" clearable:""`
+	CC        []string `help:"CC recipients (empty to remove them all)" optional:"" clearable:""`
+	BCC       []string `help:"BCC recipients (empty to remove them all)" optional:"" clearable:""`
+	Subject   *string  `help:"New subject (empty to clear it)" optional:""`
+	Body      *string  `help:"New body (empty to clear it)" optional:""`
 }
 
 func (c *MailUpdateDraftCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
-		"messageId": c.MessageID,
-	}
-	if len(c.To) > 0 {
-		args["to"] = c.To
-	}
-	if len(c.CC) > 0 {
-		args["cc"] = c.CC
-	}
-	if len(c.BCC) > 0 {
-		args["bcc"] = c.BCC
-	}
-	if c.Subject != "" {
-		args["subject"] = c.Subject
-	}
-	if c.Body != "" {
-		args["body"] = c.Body
-	}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "UpdateDraft",
-			fmt.Sprintf("update draft %s", c.MessageID),
-			map[string]any{
-				"action":      "mail.update-draft",
-				"messageId":   c.MessageID,
-				"to_count":    len(c.To),
-				"cc_count":    len(c.CC),
-				"bcc_count":   len(c.BCC),
-				"subject_len": len(c.Subject),
-				"body_len":    len(c.Body),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "UpdateDraft", "update draft", args)
+	args, err := commands.Changes(map[string]any{"messageId": c.MessageID}, func(args map[string]any) {
+		commands.SetList(args, "to", c.To)
+		commands.SetList(args, "cc", c.CC)
+		commands.SetList(args, "bcc", c.BCC)
+		commands.SetGiven(args, "subject", c.Subject)
+		commands.SetGiven(args, "body", c.Body)
+	}, "--to, --cc, --bcc, --subject, or --body")
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Draft updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    "UpdateDraft",
+		Args:    args,
+		Action:  "mail.update-draft",
+		Summary: fmt.Sprintf("update draft %s", c.MessageID),
+		Preview: map[string]any{
+			"messageId":   c.MessageID,
+			"to_count":    len(c.To),
+			"cc_count":    len(c.CC),
+			"bcc_count":   len(c.BCC),
+			"subject_len": commands.Length(c.Subject),
+			"body_len":    commands.Length(c.Body),
+		},
+		Done: "Draft updated",
+	})
 }
 
 // MailDraftAttachCmd adds attachments to a draft.
@@ -580,90 +561,16 @@ func (c *MailDraftAttachCmd) Run(ctx *commands.Context) error {
 		"attachmentUris": c.AttachmentUris,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "AddDraftAttachments",
-			fmt.Sprintf("add attachments to draft %s", c.MessageID),
-			map[string]any{
-				"action":           "mail.draft-attachments",
-				"messageId":        c.MessageID,
-				"attachment_count": len(c.AttachmentUris),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "AddDraftAttachments", "add draft attachments", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Attachments added to draft", data)
-}
-
-// MailReplyThreadCmd replies with full conversation thread.
-type MailReplyThreadCmd struct {
-	MessageID string `arg:"" help:"Message ID to reply to"`
-}
-
-func (c *MailReplyThreadCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{"messageId": c.MessageID}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "ReplyWithFullThread",
-			fmt.Sprintf("reply with full thread to message %s", c.MessageID),
-			map[string]any{"action": "mail.reply-thread", "messageId": c.MessageID},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "ReplyWithFullThread", "reply with thread", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Reply with thread sent", data)
-}
-
-// MailReplyAllThreadCmd replies-all with full conversation thread.
-type MailReplyAllThreadCmd struct {
-	MessageID string `arg:"" help:"Message ID to reply-all to"`
-}
-
-func (c *MailReplyAllThreadCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{"messageId": c.MessageID}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "ReplyAllWithFullThread",
-			fmt.Sprintf("reply-all with full thread to message %s", c.MessageID),
-			map[string]any{"action": "mail.reply-all-thread", "messageId": c.MessageID},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "ReplyAllWithFullThread", "reply-all with thread", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Reply-all with thread sent", data)
-}
-
-// MailForwardThreadCmd forwards a message with full conversation thread.
-type MailForwardThreadCmd struct {
-	MessageID string `arg:"" help:"Message ID to forward"`
-}
-
-func (c *MailForwardThreadCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{"messageId": c.MessageID}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(mailEndpoint(), "ForwardMessageWithFullThread",
-			fmt.Sprintf("forward with full thread message %s", c.MessageID),
-			map[string]any{"action": "mail.forward-thread", "messageId": c.MessageID},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(mailEndpoint(), "ForwardMessageWithFullThread", "forward with thread", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Forward with thread sent", data)
+	return ctx.Execute(commands.Operation{
+		Service: mailService,
+		Tool:    "AddDraftAttachments",
+		Args:    args,
+		Action:  "mail.draft-attachments",
+		Summary: fmt.Sprintf("add attachments to draft %s", c.MessageID),
+		Preview: map[string]any{
+			"messageId":        c.MessageID,
+			"attachment_count": len(c.AttachmentUris),
+		},
+		Done: "Attachments added to draft",
+	})
 }

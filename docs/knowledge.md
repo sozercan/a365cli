@@ -8,7 +8,7 @@ Manage federated knowledge sources for Microsoft 365. Query knowledge, list and 
 |---------|-------------|---------------|
 | `knowledge query` | Search federated knowledge | `<consumer-id> <query>` |
 | `knowledge list` | List knowledge configurations | `<consumer-id>` |
-| `knowledge configure` | Create a knowledge source | `<consumer-id> <source-type> <display-name> <description>` |
+| `knowledge configure` | Create a knowledge source | `<consumer-id> <source-type> <display-name> <description>` `--config` |
 | `knowledge ingest` | Trigger ingestion for a source | `<consumer-id> <config-id>` |
 | `knowledge delete` | Delete a knowledge configuration | `<consumer-id> <config-id>` |
 
@@ -19,6 +19,7 @@ Manage federated knowledge sources for Microsoft 365. Query knowledge, list and 
 - **`<source-type>`** -- Type of knowledge source to configure.
 - **`<display-name>`** -- Human-readable name for the knowledge source.
 - **`<description>`** -- Description of the knowledge source.
+- **`--config`** -- Settings of the source, as a JSON object, such as which content to use. The server documents neither the settings nor whether it accepts none; the default is `{}`.
 - **`<config-id>`** -- Search configuration ID for ingest/delete operations.
 - **`--dry-run`** -- Preview write operations without executing them (supported by `configure`, `ingest`, and `delete`).
 

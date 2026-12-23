@@ -43,15 +43,15 @@ func TestSPWriteCommandsDryRunMatchServerSchemas(t *testing.T) {
 		cmd    interface{ Run(*commands.Context) error }
 	}{
 		{"createFolder", "sharepoint.mkdir", &SPMkdirCmd{LibraryID: "drive-a", FolderName: "Reports", ParentID: "folder-1"}},
-		{"createSmallTextFile", "sharepoint.write", &SPWriteCmd{LibraryID: "drive-a", FileName: "notes.txt", Content: "hello"}},
-		{"createSmallBinaryFile", "sharepoint.write", &SPWriteCmd{LibraryID: "drive-a", FileName: "a.bin", ParentID: "folder-1", ContentBase64: "AAE="}},
+		{"createSmallTextFile", "sharepoint.write", &SPWriteCmd{LibraryID: "drive-a", FileName: "notes.txt", Content: new("hello")}},
+		{"createSmallBinaryFile", "sharepoint.write", &SPWriteCmd{LibraryID: "drive-a", FileName: "a.bin", ParentID: "folder-1", ContentBase64: new("AAE=")}},
 		{"uploadFileFromUrl", "sharepoint.upload", &SPUploadCmd{SourceURL: "https://contoso.sharepoint.com/a.docx", LibraryID: "drive-a", FolderID: "folder-1", FileName: "b.docx"}},
 		{"deleteFileOrFolder", "sharepoint.rm", &SPDeleteCmd{LibraryID: "drive-a", ItemID: "item-1", ETag: "etag-1"}},
 		{"moveFileOrFolder", "sharepoint.mv", &SPMoveCmd{SPTransferArgs: transfer}},
 		{"copyFileOrFolder", "sharepoint.cp", &SPCopyCmd{SPTransferArgs: transfer}},
 		{"renameFileOrFolder", "sharepoint.rename", &SPRenameCmd{LibraryID: "drive-a", ItemID: "item-1", NewName: "final.docx"}},
 		{"shareFileOrFolder", "sharepoint.share", &SPShareCmd{LibraryID: "drive-a", ItemID: "item-1", To: []string{"alice@contoso.com"}, Role: "write", Message: "fyi", NoNotify: true}},
-		{"setSensitivityLabelOnFile", "sharepoint.label", &SPLabelCmd{LibraryID: "drive-a", FileID: "item-1", LabelID: "label-1", Justification: "reviewed"}},
+		{"setSensitivityLabelOnFile", "sharepoint.label", &SPLabelCmd{LibraryID: "drive-a", FileID: "item-1", LabelChange: commands.LabelChange{LabelID: "label-1", Justification: "reviewed"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.tool, func(t *testing.T) {
@@ -141,9 +141,9 @@ func TestSPWriteContentSourcesAreExclusiveAndLimited(t *testing.T) {
 	big := writeTempFile(t, "big.bin", make([]byte, maxSPBinaryBytes+1))
 	ctx, _ := testutil.SetupTestServer(t, nil)
 	for name, cmd := range map[string]*SPWriteCmd{
-		"content and file":   {LibraryID: "d", FileName: "a", Content: "x", File: file},
-		"file and base64":    {LibraryID: "d", FileName: "a", File: file, ContentBase64: "AAE="},
-		"content and base64": {LibraryID: "d", FileName: "a", Content: "x", ContentBase64: "AAE="},
+		"content and file":   {LibraryID: "d", FileName: "a", Content: new("x"), File: file},
+		"file and base64":    {LibraryID: "d", FileName: "a", File: file, ContentBase64: new("AAE=")},
+		"content and base64": {LibraryID: "d", FileName: "a", Content: new("x"), ContentBase64: new("AAE=")},
 		"file over 5 MB":     {LibraryID: "d", FileName: "a", File: big},
 	} {
 		if err := cmd.Run(ctx); err == nil {

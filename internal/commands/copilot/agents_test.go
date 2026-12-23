@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/commands"
+	"github.com/sozercan/a365cli/internal/config"
 	"github.com/sozercan/a365cli/internal/output"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
@@ -56,19 +57,40 @@ func TestNormalizeAvailableAgents_DedupesAndAnnotatesSelectors(t *testing.T) {
 		if got.TitleID != want.titleID {
 			t.Fatalf("agent[%d] titleID = %q, want %q", i, got.TitleID, want.titleID)
 		}
-		if got.SharedSelector != want.shared {
-			t.Fatalf("agent[%d] sharedSelector = %v, want %v", i, got.SharedSelector, want.shared)
+		if shared := got.status() == agentShared; shared != want.shared {
+			t.Fatalf("agent[%d] status = %v, want shared %v", i, got.status(), want.shared)
 		}
-		if got.SharedSelectorCount != want.shareSize {
-			t.Fatalf("agent[%d] sharedSelectorCount = %d, want %d", i, got.SharedSelectorCount, want.shareSize)
+		if got.SelectorUses != want.shareSize {
+			t.Fatalf("agent[%d] selectorUses = %d, want %d", i, got.SelectorUses, want.shareSize)
 		}
 	}
 
 	if agents[0].Description != "alpha" {
-		t.Fatalf("expected duplicate titleId to keep the first row, got description %q", agents[0].Description)
+		t.Fatalf("expected a repeated agent to keep the first row, got description %q", agents[0].Description)
 	}
 	if agents[1].TitleName != "Beta Agent" {
 		t.Fatalf("expected titleName fallback to be preserved, got %q", agents[1].TitleName)
+	}
+}
+
+// A title is a package; the agents in it are different agents.
+func TestNormalizeAvailableAgents_KeepsAgentsOfOneTitle(t *testing.T) {
+	agents := normalizeAvailableAgents(map[string]any{
+		"agents": []any{
+			map[string]any{"titleId": "T1", "name": "Agent A", "selector": "a"},
+			map[string]any{"titleId": "T1", "name": "Agent B", "selector": "b"},
+			map[string]any{"titleId": "T1", "name": "Agent C"},
+			map[string]any{"titleId": "T1", "name": "Agent D"},
+		},
+	})
+	if len(agents) != 4 {
+		t.Fatalf("agents = %+v, want all four", agents)
+	}
+	if got, err := resolveAgent(agents, "Agent B"); err != nil || got.Selector != "b" {
+		t.Errorf("resolveAgent(Agent B) = %+v, %v", got, err)
+	}
+	if _, err := resolveAgent(agents, "T1"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Errorf("resolveAgent(T1) err = %v, want it ambiguous", err)
 	}
 }
 
@@ -78,8 +100,8 @@ func TestResolveAgent_SuccessCases(t *testing.T) {
 		{Name: "Case Match", Selector: "case-sel", TitleID: "title-case"},
 		{Name: "Project Pilot", Selector: "project-pilot", TitleID: "title-project"},
 		{Name: "Title Prefix", Selector: "selector-123", TitleID: "tp-001"},
-		{Name: "Shared One", Selector: "shared", TitleID: "title-shared-1", SharedSelector: true, SharedSelectorCount: 2},
-		{Name: "Shared Two", Selector: "shared", TitleID: "title-shared-2", SharedSelector: true, SharedSelectorCount: 2},
+		{Name: "Shared One", Selector: "shared", TitleID: "title-shared-1", SelectorUses: 2},
+		{Name: "Shared Two", Selector: "shared", TitleID: "title-shared-2", SelectorUses: 2},
 	}
 
 	tests := []struct {
@@ -116,8 +138,8 @@ func TestResolveAgent_ErrorCases(t *testing.T) {
 	agents := []agentInfo{
 		{Name: "Budget Bot", Selector: "budget", TitleID: "title-budget"},
 		{Name: "Missing Selector", TitleID: "title-missing"},
-		{Name: "Shared One", Selector: "shared", TitleID: "title-shared-1", SharedSelector: true, SharedSelectorCount: 2},
-		{Name: "Shared Two", Selector: "shared", TitleID: "title-shared-2", SharedSelector: true, SharedSelectorCount: 2},
+		{Name: "Shared One", Selector: "shared", TitleID: "title-shared-1", SelectorUses: 2},
+		{Name: "Shared Two", Selector: "shared", TitleID: "title-shared-2", SelectorUses: 2},
 		{Name: "Duplicate Name", Selector: "dup-a", TitleID: "title-dup-a"},
 		{Name: "Duplicate Name", Selector: "dup-b", TitleID: "title-dup-b"},
 	}
@@ -307,11 +329,11 @@ func TestCopilotChatCmd_Run_ResolvesAgentAndPassesAgentID(t *testing.T) {
 		}
 	}))
 	t.Cleanup(func() { server.Close() })
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
 
 	var buf bytes.Buffer
 	ctx := &commands.Context{
-		Ctx: context.Background(),
+		Ctx:     context.Background(),
+		Gateway: config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(context.Context) (string, error) {
 			return "test-token", nil
 		},

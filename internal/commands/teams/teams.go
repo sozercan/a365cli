@@ -23,13 +23,7 @@ type TeamsCmd struct {
 }
 
 // teamsEndpoint returns the agent365 endpoint for the Teams MCP server.
-func teamsEndpoint() string {
-	ep := config.Endpoint("teams")
-	if ep == "" {
-		panic("teams server not configured")
-	}
-	return ep
-}
+var teamsService = config.MustService("teams")
 
 // TeamsListCmd lists joined teams.
 type TeamsListCmd struct {
@@ -46,7 +40,7 @@ func (c *TeamsListCmd) Run(ctx *commands.Context) error {
 	}
 
 	// ListTeams takes no arguments.
-	data, err := ctx.CallToolData(teamsEndpoint(), "ListTeams", "list teams", map[string]any{})
+	data, err := ctx.Read(teamsService, "ListTeams", "list teams", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -59,7 +53,7 @@ type TeamsGetCmd struct {
 }
 
 func (c *TeamsGetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(teamsEndpoint(), "GetTeam", "get team", map[string]any{
+	data, err := ctx.Read(teamsService, "GetTeam", "get team", map[string]any{
 		"teamId": c.ID,
 	})
 	if err != nil {

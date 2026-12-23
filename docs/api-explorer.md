@@ -13,7 +13,7 @@ The API explorer is a hidden dev/debug tool for discovering MCP servers, inspect
 | `a365 api call <service> <tool> '<json>'` | Call any MCP tool with raw JSON arguments |
 | `a365 api coverage [services...]` | Diff live tool schemas against `testdata/mcp-tools.json` |
 
-`<service>` is a configured alias from `api servers` or a raw gateway server name from `api discover` (for example `mcp_JiraServer`), so servers can be explored before they are added to config.
+`<service>` is a service or server name from `api servers`, or a raw gateway server name from `api discover` (for example `mcp_JiraServer`), so servers can be explored before they are added to config.
 
 ## Usage
 
@@ -59,7 +59,7 @@ a365 api tools me -o json
 ```bash
 # Call any tool with raw JSON arguments
 a365 api call me GetMyDetails '{}'
-a365 api call teams ListTeams '{"userId":"alice@contoso.com"}'
+a365 api call teams ListChannels '{"teamId":"00000000-0000-0000-0000-000000000000"}'
 a365 api call mail SearchMessagesQueryParameters '{"queryParameters":"?$top=5"}'
 
 # JSON output
@@ -69,11 +69,13 @@ a365 api call me GetMyDetails '{}' -o json
 a365 api call teams SendMessageToUser '{"userIdOrUpn":"alice@contoso.com","content":"hi"}' --dry-run
 ```
 
-`--dry-run` validates the arguments and never calls the tool. Tools whose names start with `delete` or `remove` ask for confirmation (or require `--force` with `--no-input`), like the regular commands.
+`--dry-run` validates the arguments and never calls the tool. Arguments the tool does not declare are reported, because the servers reject them.
+
+A raw call asks for confirmation (or requires `--force` with `--no-input`) exactly when the command for that tool would. So does any tool that `a365` has no classification for, such as those of a server it has no commands for, because it may change or delete something.
 
 ### Schema snapshot and coverage
 
-`testdata/mcp-tools.json` records the input schemas the servers publish. `TestToolCallsMatchSnapshotSchemas` checks every command call site against it offline: the tool must exist, required arguments must be sent, and undeclared arguments must not be. Run it with `-v` to list published tools that no command wraps yet.
+`testdata/mcp-tools.json` records the input schemas the servers publish, or why a server published none. `TestCommandsMatchPublishedToolsAndSafetyRules` runs every command with each of its flags against it offline: the tool must exist and accept the arguments, a dry run must preview the same call, and a destructive one must be confirmed. Run it with `-v` to list published tools that no command wraps yet.
 
 ```bash
 # Report tools added, removed, or changed since the snapshot (exits non-zero on drift)
@@ -81,23 +83,23 @@ a365 api coverage
 
 # Refresh the snapshot from the live servers, then fix whatever the test flags
 a365 api coverage --write
-go test ./internal/commands -run TestToolCallsMatchSnapshotSchemas -v
+go test . -run "TestCommandsMatch|TestEveryPublishedTool" -v
 ```
 
-Run both from the repository root. Services that cannot be reached keep their previous snapshot entry.
+Run both from the repository root. A service that cannot be reached keeps its previous tools; if it had none, the reason is recorded. Without `--write`, services recorded as unavailable are skipped unless named.
 
 ## When to use it
 
 - **Before implementing a new command** — check the tool name, required params, and response shape
 - **Debugging a 403 or error** — call the tool directly with `--verbose` to see the raw request/response
 - **Finding new servers** — `api discover` queries the gateway and may return servers not yet wired into the CLI
-- **Verifying coverage** — `api coverage` for server drift, then the contract test for call sites and unwrapped tools
+- **Verifying coverage** — `api coverage` for server drift, then the contract test above for commands and unwrapped tools
 
 ## Adding a newly discovered server
 
 If `api discover` shows a server not in the CLI:
 
-1. Add it to `config.go`: `"myservice": "mcp_MyServer"`
+1. Add it to `Services` in `internal/config/service.go`: `{Name: "myservice", Server: "mcp_MyServer"}`
 2. Probe it: `a365 api tools myservice`
-3. Add its schemas to the snapshot: `a365 api coverage --write myservice`
+3. Add its schemas to the snapshot: `a365 api coverage --write myservice`, and classify its tools in `internal/commands/effects.go`
 4. If it has tools, add a command package modelled on an existing service; `make check` flags missing registration, docs, safety guards, or arguments that do not match the snapshot

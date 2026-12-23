@@ -25,6 +25,7 @@ const (
 type Formatter struct {
 	Format Format
 	Writer io.Writer // defaults to os.Stdout
+	Notes  io.Writer // messages about the output; os.Stderr when nil
 }
 
 // NewFormatter creates a new output formatter from a format string.
@@ -54,40 +55,41 @@ func (f *Formatter) PrintList(entity string, columns []Column, rows []map[string
 	}
 }
 
-// PrintListFromData extracts the first list found under keys, applies an optional
-// max limit, and prints it with the given entity name and column definitions.
-// If none of the keys contain a list, it falls back to printing the full item so
-// callers keep useful output when a server returns an unexpected shape.
-func (f *Formatter) PrintListFromData(entity string, columns []Column, data map[string]any, max int, keys ...string) error {
-	rows := RowsFromData(data, max, appendDefaultKey(entity, keys)...)
-	if rows == nil {
-		return f.PrintItem(data)
-	}
-	return f.PrintList(entity, columns, rows)
+// PrintListFromData prints the named list in data, up to max entries (0 for
+// all).
+func (f *Formatter) PrintListFromData(entity string, columns []Column, data map[string]any, max int) error {
+	return f.PrintPage(entity, columns, PageOf(data, entity).Limit(max))
 }
 
-// RowsFromData extracts the first list found under keys and applies an optional
-// max limit. A missing or non-list key returns nil; a present empty list returns
-// an empty slice.
-func RowsFromData(data map[string]any, max int, keys ...string) []map[string]any {
-	for _, key := range keys {
-		rows := ToRows(data, key)
-		if rows == nil {
-			continue
+// PrintPage prints a list response. If the list goes on, JSON says so in "more"
+// and includes the cursor for the next page if there is one; the other formats
+// mention it on stderr. A response with no
+// recognizable list is printed whole, so that nothing is lost.
+func (f *Formatter) PrintPage(entity string, columns []Column, page Page) error {
+	if page.Rows == nil {
+		return f.PrintItem(page.data)
+	}
+	if f.Format == FormatJSON {
+		out := map[string]any{entity: page.Rows}
+		if page.More() {
+			out["more"] = true
 		}
-		if max > 0 && len(rows) > max {
-			return rows[:max]
+		if page.Next != "" {
+			out["nextLink"] = page.Next
 		}
-		return rows
+		return f.writeJSON(out)
+	}
+	if err := f.PrintList(entity, columns, page.Rows); err != nil {
+		return err
+	}
+	if page.More() {
+		notes := f.Notes
+		if notes == nil {
+			notes = os.Stderr
+		}
+		fmt.Fprintf(notes, "Showing %d %s; there are more.\n", len(page.Rows), entity)
 	}
 	return nil
-}
-
-func appendDefaultKey(entity string, keys []string) []string {
-	if len(keys) > 0 {
-		return keys
-	}
-	return []string{entity}
 }
 
 // PrintItem outputs a single item.

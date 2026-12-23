@@ -9,9 +9,7 @@ import (
 )
 
 // admin365Endpoint returns the agent365 endpoint for the Admin365 MCP server.
-func admin365Endpoint() string {
-	return config.Endpoint("admin365")
-}
+var admin365Service = config.MustService("admin365")
 
 // Admin365Cmd groups all Admin365 subcommands.
 type Admin365Cmd struct {
@@ -47,23 +45,18 @@ func (c *Admin365BulkAddCmd) Run(ctx *commands.Context) error {
 		lineCount = strings.Count(c.FileContent, "\n") + 1
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(admin365Endpoint(), "BulkAddUsers",
-			"bulk add users to tenant",
-			map[string]any{
-				"action":       "admin365.bulk-add",
-				"contentBytes": len(c.FileContent),
-				"lineCount":    lineCount,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(admin365Endpoint(), "BulkAddUsers", "bulk add users", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Users added", data)
+	return ctx.Execute(commands.Operation{
+		Service: admin365Service,
+		Tool:    "BulkAddUsers",
+		Args:    args,
+		Action:  "admin365.bulk-add",
+		Summary: "bulk add users to tenant",
+		Preview: map[string]any{
+			"contentBytes": len(c.FileContent),
+			"lineCount":    lineCount,
+		},
+		Done: "Users added",
+	})
 }
 
 // --- GetWhoCanAccessAgentsSettings ---
@@ -72,7 +65,7 @@ func (c *Admin365BulkAddCmd) Run(ctx *commands.Context) error {
 type Admin365AgentAccessCmd struct{}
 
 func (c *Admin365AgentAccessCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(admin365Endpoint(), "GetWhoCanAccessAgentsSettings", "get agent access settings", map[string]any{})
+	data, err := ctx.Read(admin365Service, "GetWhoCanAccessAgentsSettings", "get agent access settings", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -85,7 +78,7 @@ func (c *Admin365AgentAccessCmd) Run(ctx *commands.Context) error {
 type Admin365AgentSharingCmd struct{}
 
 func (c *Admin365AgentSharingCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(admin365Endpoint(), "GetWhoCanShareAgentsOrgWideSettings", "get agent sharing settings", map[string]any{})
+	data, err := ctx.Read(admin365Service, "GetWhoCanShareAgentsOrgWideSettings", "get agent sharing settings", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -98,7 +91,7 @@ func (c *Admin365AgentSharingCmd) Run(ctx *commands.Context) error {
 type Admin365MsAppsCmd struct{}
 
 func (c *Admin365MsAppsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(admin365Endpoint(), "GetCanInstallMicrosoftAppsAndAgentsSettings", "get Microsoft apps settings", map[string]any{})
+	data, err := ctx.Read(admin365Service, "GetCanInstallMicrosoftAppsAndAgentsSettings", "get Microsoft apps settings", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -111,7 +104,7 @@ func (c *Admin365MsAppsCmd) Run(ctx *commands.Context) error {
 type Admin365ThirdPartyCmd struct{}
 
 func (c *Admin365ThirdPartyCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(admin365Endpoint(), "GetCanInstallThirdPartyAppsAndAgentsSettings", "get third-party apps settings", map[string]any{})
+	data, err := ctx.Read(admin365Service, "GetCanInstallThirdPartyAppsAndAgentsSettings", "get third-party apps settings", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -124,7 +117,7 @@ func (c *Admin365ThirdPartyCmd) Run(ctx *commands.Context) error {
 type Admin365LobAppsCmd struct{}
 
 func (c *Admin365LobAppsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(admin365Endpoint(), "GetCanInstallLOBAppsAndAgentsSettings", "get LOB apps settings", map[string]any{})
+	data, err := ctx.Read(admin365Service, "GetCanInstallLOBAppsAndAgentsSettings", "get LOB apps settings", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -143,22 +136,17 @@ func (c *Admin365SetAccessCmd) Run(ctx *commands.Context) error {
 		"accessLevel": c.AccessLevel,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(admin365Endpoint(), "UpdateWhoCanAccessAgentsSettings",
-			fmt.Sprintf("update agent access to %q", c.AccessLevel),
-			map[string]any{
-				"action":      "admin365.set-access",
-				"accessLevel": c.AccessLevel,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(admin365Endpoint(), "UpdateWhoCanAccessAgentsSettings", "update agent access", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Agent access updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: admin365Service,
+		Tool:    "UpdateWhoCanAccessAgentsSettings",
+		Args:    args,
+		Action:  "admin365.set-access",
+		Summary: fmt.Sprintf("update agent access to %q", c.AccessLevel),
+		Preview: map[string]any{
+			"accessLevel": c.AccessLevel,
+		},
+		Done: "Agent access updated",
+	})
 }
 
 // --- UpdateWhoCanShareAgentsOrgWideSettings ---
@@ -173,22 +161,17 @@ func (c *Admin365SetSharingCmd) Run(ctx *commands.Context) error {
 		"accessLevel": c.AccessLevel,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(admin365Endpoint(), "UpdateWhoCanShareAgentsOrgWideSettings",
-			fmt.Sprintf("update agent sharing to %q", c.AccessLevel),
-			map[string]any{
-				"action":      "admin365.set-sharing",
-				"accessLevel": c.AccessLevel,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(admin365Endpoint(), "UpdateWhoCanShareAgentsOrgWideSettings", "update agent sharing", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Agent sharing updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: admin365Service,
+		Tool:    "UpdateWhoCanShareAgentsOrgWideSettings",
+		Args:    args,
+		Action:  "admin365.set-sharing",
+		Summary: fmt.Sprintf("update agent sharing to %q", c.AccessLevel),
+		Preview: map[string]any{
+			"accessLevel": c.AccessLevel,
+		},
+		Done: "Agent sharing updated",
+	})
 }
 
 // --- UpdateCanInstallMicrosoftAppsAndAgentsSettings ---
@@ -203,22 +186,17 @@ func (c *Admin365SetMsAppsCmd) Run(ctx *commands.Context) error {
 		"allowed": c.Allowed,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(admin365Endpoint(), "UpdateCanInstallMicrosoftAppsAndAgentsSettings",
-			fmt.Sprintf("update Microsoft apps install to %s", c.Allowed),
-			map[string]any{
-				"action":  "admin365.set-ms-apps",
-				"allowed": c.Allowed,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(admin365Endpoint(), "UpdateCanInstallMicrosoftAppsAndAgentsSettings", "update Microsoft apps settings", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Microsoft apps settings updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: admin365Service,
+		Tool:    "UpdateCanInstallMicrosoftAppsAndAgentsSettings",
+		Args:    args,
+		Action:  "admin365.set-ms-apps",
+		Summary: fmt.Sprintf("update Microsoft apps install to %s", c.Allowed),
+		Preview: map[string]any{
+			"allowed": c.Allowed,
+		},
+		Done: "Microsoft apps settings updated",
+	})
 }
 
 // --- UpdateCanInstallThirdPartyAppsAndAgentsSettings ---
@@ -233,22 +211,17 @@ func (c *Admin365SetThirdPartyCmd) Run(ctx *commands.Context) error {
 		"allowed": c.Allowed,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(admin365Endpoint(), "UpdateCanInstallThirdPartyAppsAndAgentsSettings",
-			fmt.Sprintf("update third-party apps install to %s", c.Allowed),
-			map[string]any{
-				"action":  "admin365.set-third-party",
-				"allowed": c.Allowed,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(admin365Endpoint(), "UpdateCanInstallThirdPartyAppsAndAgentsSettings", "update third-party apps settings", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Third-party apps settings updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: admin365Service,
+		Tool:    "UpdateCanInstallThirdPartyAppsAndAgentsSettings",
+		Args:    args,
+		Action:  "admin365.set-third-party",
+		Summary: fmt.Sprintf("update third-party apps install to %s", c.Allowed),
+		Preview: map[string]any{
+			"allowed": c.Allowed,
+		},
+		Done: "Third-party apps settings updated",
+	})
 }
 
 // --- UpdateCanInstallLOBAppsAndAgentsSettings ---
@@ -263,22 +236,17 @@ func (c *Admin365SetLobAppsCmd) Run(ctx *commands.Context) error {
 		"allowed": c.Allowed,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(admin365Endpoint(), "UpdateCanInstallLOBAppsAndAgentsSettings",
-			fmt.Sprintf("update LOB apps install to %s", c.Allowed),
-			map[string]any{
-				"action":  "admin365.set-lob-apps",
-				"allowed": c.Allowed,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(admin365Endpoint(), "UpdateCanInstallLOBAppsAndAgentsSettings", "update LOB apps settings", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("LOB apps settings updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: admin365Service,
+		Tool:    "UpdateCanInstallLOBAppsAndAgentsSettings",
+		Args:    args,
+		Action:  "admin365.set-lob-apps",
+		Summary: fmt.Sprintf("update LOB apps install to %s", c.Allowed),
+		Preview: map[string]any{
+			"allowed": c.Allowed,
+		},
+		Done: "LOB apps settings updated",
+	})
 }
 
 // --- GetCopilotReadiness ---
@@ -287,7 +255,7 @@ func (c *Admin365SetLobAppsCmd) Run(ctx *commands.Context) error {
 type Admin365ReadinessCmd struct{}
 
 func (c *Admin365ReadinessCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(admin365Endpoint(), "GetCopilotReadiness", "get Copilot readiness", map[string]any{})
+	data, err := ctx.Read(admin365Service, "GetCopilotReadiness", "get Copilot readiness", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -300,7 +268,7 @@ func (c *Admin365ReadinessCmd) Run(ctx *commands.Context) error {
 type Admin365CopilotStatusCmd struct{}
 
 func (c *Admin365CopilotStatusCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(admin365Endpoint(), "GetCopilotAdminSettings", "get Copilot admin settings", map[string]any{})
+	data, err := ctx.Read(admin365Service, "GetCopilotAdminSettings", "get Copilot admin settings", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -319,20 +287,15 @@ func (c *Admin365SetCopilotCmd) Run(ctx *commands.Context) error {
 		"isEnabled": c.IsEnabled,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(admin365Endpoint(), "UpdateCopilotAdminSettings",
-			fmt.Sprintf("update Copilot admin setting to isEnabled=%s", c.IsEnabled),
-			map[string]any{
-				"action":    "admin365.set-copilot",
-				"isEnabled": c.IsEnabled,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(admin365Endpoint(), "UpdateCopilotAdminSettings", "update Copilot admin settings", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Copilot admin settings updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: admin365Service,
+		Tool:    "UpdateCopilotAdminSettings",
+		Args:    args,
+		Action:  "admin365.set-copilot",
+		Summary: fmt.Sprintf("update Copilot admin setting to isEnabled=%s", c.IsEnabled),
+		Preview: map[string]any{
+			"isEnabled": c.IsEnabled,
+		},
+		Done: "Copilot admin settings updated",
+	})
 }

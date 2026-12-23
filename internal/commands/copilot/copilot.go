@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -26,9 +27,7 @@ type CopilotCmd struct {
 	Agents CopilotAgentsCmd `cmd:"" help:"List available Copilot agents and selectors"`
 }
 
-func copilotEndpoint() string {
-	return config.Endpoint("copilot")
-}
+var copilotService = config.MustService("copilot")
 
 type copilotServiceError struct {
 	message   string
@@ -41,10 +40,10 @@ func (e *copilotServiceError) Error() string {
 
 // CopilotChatCmd searches internal M365 content using natural language.
 type CopilotChatCmd struct {
-	Message        string `arg:"" help:"Natural language question about your M365 content" optional:""`
-	ConversationID string `help:"Conversation ID for follow-up queries" name:"conversation-id" optional:""`
-	Agent          string `help:"Copilot agent name or ID (resolved before chat)" name:"agent" optional:""`
-	NoWebSearch    bool   `help:"Disable web search for Copilot grounding" name:"no-web-search"`
+	Message        string            `arg:"" help:"Natural language question about your M365 content" optional:""`
+	ConversationID commands.NonEmpty `help:"Conversation ID for follow-up queries" name:"conversation-id" optional:""`
+	Agent          commands.NonEmpty `help:"Copilot agent name or ID (resolved before chat)" name:"agent" optional:""`
+	NoWebSearch    bool              `help:"Disable web search for Copilot grounding" name:"no-web-search"`
 }
 
 func (c *CopilotChatCmd) Run(ctx *commands.Context) error {
@@ -52,7 +51,7 @@ func (c *CopilotChatCmd) Run(ctx *commands.Context) error {
 	if err != nil {
 		return err
 	}
-	return runChat(ctx, c.Message, c.ConversationID, agentSelector, !c.NoWebSearch)
+	return runChat(ctx, c.Message, string(c.ConversationID), agentSelector, !c.NoWebSearch)
 }
 
 func runChat(ctx *commands.Context, message, conversationID, agentSelector string, enableWebSearch bool) error {
@@ -60,6 +59,9 @@ func runChat(ctx *commands.Context, message, conversationID, agentSelector strin
 	if question == "" {
 		if !ctx.CanPrompt() {
 			return fmt.Errorf("question required in non-interactive mode")
+		}
+		if err := ctx.EnsureAuth(); err != nil {
+			return err // before prompting, not after the first question
 		}
 		return runInteractiveLoop(ctx, os.Stdin, os.Stderr, conversationID, agentSelector, enableWebSearch)
 	}
@@ -97,7 +99,7 @@ func callCopilot(ctx *commands.Context, message, conversationID, agentSelector s
 	}
 
 	for attempt := 0; ; attempt++ {
-		data, err := ctx.CallToolData(copilotEndpoint(), copilotChatTool, "copilot chat", args)
+		data, err := ctx.Read(copilotService, copilotChatTool, "copilot chat", args)
 		svcErr := copilotServiceErrorFromToolError(err)
 		if err != nil && svcErr == nil {
 			return nil, "", err
@@ -124,12 +126,7 @@ func callCopilot(ctx *commands.Context, message, conversationID, agentSelector s
 			return nil, "", fmt.Errorf("copilot chat: %w", svcErr)
 		}
 
-		nextConversationID := findConversationID(data)
-		if ctx.Output.Format != output.FormatJSON {
-			data = normalizeCopilotResponse(data, nextConversationID)
-		}
-
-		return data, nextConversationID, nil
+		return data, parseReply(data).conversationID, nil
 	}
 }
 
@@ -138,94 +135,68 @@ func printCopilotResponse(ctx *commands.Context, data map[string]any) error {
 		return ctx.Output.PrintItem(data)
 	}
 
-	isConversation := isConversationPayload(data)
-	messageKey, message := extractPrimaryText(data)
-	if message == "" {
+	reply := parseReply(data)
+	if reply.text == "" {
 		return ctx.Output.PrintItem(data)
 	}
-
-	ctx.PrintChatAnswer("Copilot", message)
-
-	meta := cloneMap(data)
-	if messageKey != "" {
-		delete(meta, messageKey)
+	ctx.PrintChatAnswer("Copilot", reply.text)
+	if len(reply.extra) > 0 {
+		fmt.Fprintln(ctx.Output.Writer)
+		output.RenderKeyValue(ctx.Output.Writer, reply.extra)
 	}
-	delete(meta, "conversationId")
-	delete(meta, "conversationID")
-	delete(meta, "conversation_id")
-	delete(meta, "@odata.context")
-	delete(meta, "createdDateTime")
-	delete(meta, "displayName")
-	delete(meta, "messages")
-	delete(meta, "state")
-	delete(meta, "turnCount")
-	if isConversation {
-		delete(meta, "id")
-	}
-	if len(meta) == 0 {
-		return nil
-	}
-
-	fmt.Fprintln(ctx.Output.Writer)
-	output.RenderKeyValue(ctx.Output.Writer, meta)
 	return nil
 }
 
-func extractPrimaryText(data map[string]any) (string, string) {
+// copilotReply is what the chat tool answered. The tool returns either an
+// answer or the whole conversation so far.
+type copilotReply struct {
+	text           string
+	conversationID string
+	// extra holds the fields of an answer that say more than its text.
+	extra map[string]any
+}
+
+// replyBookkeeping are fields of an answer the human view leaves out.
+var replyBookkeeping = []string{"@odata.context", "createdDateTime", "displayName", "messages", "state", "turnCount"}
+
+// parseReply reads a chat response. The conversation to continue is named by
+// the response itself: an ID further down belongs to something the answer
+// refers to, such as an email, and must not be mistaken for it.
+func parseReply(data map[string]any) copilotReply {
+	reply := copilotReply{extra: maps.Clone(data)}
+	messages, isConversation := data["messages"].([]any)
+
+	idKeys := []string{"conversationId", "conversationID", "conversation_id"}
+	if isConversation {
+		idKeys = append([]string{"id"}, idKeys...)
+	}
+	for _, key := range idKeys {
+		if id, ok := data[key].(string); ok && reply.conversationID == "" {
+			reply.conversationID = strings.TrimSpace(id)
+		}
+		delete(reply.extra, key)
+	}
+	for _, key := range replyBookkeeping {
+		delete(reply.extra, key)
+	}
+
 	for _, key := range []string{"message", "response", "answer", "content", "text"} {
-		value, ok := data[key].(string)
-		if ok && strings.TrimSpace(value) != "" {
-			return key, value
+		if text, ok := data[key].(string); ok && strings.TrimSpace(text) != "" {
+			reply.text = text
+			delete(reply.extra, key)
+			return reply
 		}
 	}
-	if text := extractConversationMessage(data); strings.TrimSpace(text) != "" {
-		return "", text
+	if len(messages) > 0 {
+		last, _ := messages[len(messages)-1].(map[string]any)
+		text, _ := last["text"].(string)
+		reply.text, reply.extra = strings.TrimSpace(text), nil
 	}
-	return "", ""
+	return reply
 }
 
-func findConversationID(data map[string]any) string {
-	if isConversationPayload(data) {
-		if id, ok := data["id"].(string); ok && strings.TrimSpace(id) != "" {
-			return id
-		}
-	}
-	return findStringValue(data, "conversationId", "conversationID", "conversation_id")
-}
-
-func findStringValue(v any, keys ...string) string {
-	switch value := v.(type) {
-	case map[string]any:
-		for _, key := range keys {
-			if s, ok := value[key].(string); ok && strings.TrimSpace(s) != "" {
-				return s
-			}
-		}
-		for _, nested := range value {
-			if s := findStringValue(nested, keys...); s != "" {
-				return s
-			}
-		}
-	case []any:
-		for _, item := range value {
-			if s := findStringValue(item, keys...); s != "" {
-				return s
-			}
-		}
-	}
-	return ""
-}
-
-func cloneMap(data map[string]any) map[string]any {
-	cloned := make(map[string]any, len(data))
-	for k, v := range data {
-		cloned[k] = v
-	}
-	return cloned
-}
-
-// copilotServiceErrorFromToolError converts a failed tool call reported by
-// CallToolData into a copilotServiceError so timeouts can be retried.
+// copilotServiceErrorFromToolError converts a failed tool call into a
+// copilotServiceError so timeouts can be retried.
 func copilotServiceErrorFromToolError(err error) *copilotServiceError {
 	var toolErr *mcp.ToolError
 	if !errors.As(err, &toolErr) {
@@ -240,8 +211,7 @@ func copilotServiceErrorFromToolError(err error) *copilotServiceError {
 // copilotServiceErrorFromData detects tool failures embedded in a JSON
 // payload field (e.g. {"message":"Error executing tool: ..."}).
 func copilotServiceErrorFromData(data map[string]any) *copilotServiceError {
-	_, message := extractPrimaryText(data)
-	message = mcp.SanitizeToolErrorMessage(message)
+	message := mcp.SanitizeToolErrorMessage(parseReply(data).text)
 	if message == "" || !mcp.IsToolErrorMessage(message) {
 		return nil
 	}
@@ -255,39 +225,4 @@ func copilotServiceErrorFromData(data map[string]any) *copilotServiceError {
 func isRetryableCopilotServiceError(message string) bool {
 	lower := strings.ToLower(message)
 	return strings.Contains(lower, "timed out") || strings.Contains(lower, "timed-out") || strings.Contains(lower, "timeout")
-}
-
-func normalizeCopilotResponse(data map[string]any, conversationID string) map[string]any {
-	message := extractConversationMessage(data)
-	if message == "" {
-		return data
-	}
-
-	normalized := map[string]any{
-		"message": message,
-	}
-	if conversationID != "" {
-		normalized["conversationId"] = conversationID
-	}
-	return normalized
-}
-
-func extractConversationMessage(data map[string]any) string {
-	rawMessages, ok := data["messages"].([]any)
-	if !ok || len(rawMessages) == 0 {
-		return ""
-	}
-
-	last, ok := rawMessages[len(rawMessages)-1].(map[string]any)
-	if !ok {
-		return ""
-	}
-	text, _ := last["text"].(string)
-	return text
-}
-
-func isConversationPayload(data map[string]any) bool {
-	_, hasMessages := data["messages"]
-	_, hasID := data["id"]
-	return hasMessages && hasID
 }

@@ -479,27 +479,72 @@ func TestPrintList_EmptyRows(t *testing.T) {
 	}
 }
 
-func TestRowsFromData_FirstMatchingKeyAndMax(t *testing.T) {
-	data := map[string]any{
-		"value": []any{
-			map[string]any{"name": "one"},
-			map[string]any{"name": "two"},
-		},
+func TestPageOf(t *testing.T) {
+	entries := []any{map[string]any{"name": "one"}, map[string]any{"name": "two"}}
+	for name, data := range map[string]map[string]any{
+		"named list":  {"chats": entries, "value": []any{}},
+		"Graph value": {"value": entries},
+		"bare array":  {"items": entries},
+	} {
+		if page := PageOf(data, "chats"); len(page.Rows) != 2 || page.More() {
+			t.Errorf("%s: rows = %v, more = %v; want both entries and no more", name, page.Rows, page.More())
+		}
 	}
-
-	rows := RowsFromData(data, 1, "missing", "value")
-	if len(rows) != 1 {
-		t.Fatalf("expected one row after max trim, got %d", len(rows))
+	// An empty list and no list at all are different answers.
+	if page := PageOf(map[string]any{"value": []any{}}, "chats"); page.Rows == nil || len(page.Rows) != 0 {
+		t.Errorf("empty list: rows = %#v, want an empty list", page.Rows)
 	}
-	if rows[0]["name"] != "one" {
-		t.Fatalf("expected first row, got %#v", rows[0])
+	if page := PageOf(map[string]any{"message": "ok"}, "chats"); page.Rows != nil {
+		t.Errorf("no list: rows = %#v, want nil", page.Rows)
 	}
 }
 
-func TestRowsFromData_MissingListReturnsNil(t *testing.T) {
-	rows := RowsFromData(map[string]any{"message": "ok"}, 0, "value")
-	if rows != nil {
-		t.Fatalf("expected nil rows for missing list, got %#v", rows)
+// A cursor continues after the whole page, so once rows are cut from the page
+// it would skip them.
+func TestPageLimitDropsCursorWithRows(t *testing.T) {
+	page := PageOf(map[string]any{
+		"value":           []any{map[string]any{"name": "one"}, map[string]any{"name": "two"}},
+		"@odata.nextLink": "https://graph.microsoft.com/next",
+	}, "messages")
+	if page.Next == "" || !page.More() {
+		t.Fatalf("page = %+v, want the next link", page)
+	}
+	if whole := page.Limit(2); whole.Next != page.Next {
+		t.Errorf("Limit(2) dropped the cursor of a page it did not cut")
+	}
+	if cut := page.Limit(1); len(cut.Rows) != 1 || cut.Next != "" || !cut.More() {
+		t.Errorf("Limit(1) = %+v, want one row, no cursor, and more to come", cut)
+	}
+}
+
+func TestPrintPageSaysThereIsMore(t *testing.T) {
+	page := PageOf(map[string]any{"value": []any{map[string]any{"name": "one"}}, "nextLink": "next-1"}, "messages")
+	columns := []Column{{Header: "NAME", Extract: func(r map[string]any) string { return getString(r, "name") }}}
+
+	var out, notes bytes.Buffer
+	f := &Formatter{Format: FormatJSON, Writer: &out, Notes: &notes}
+	if err := f.PrintPage("messages", columns, page); err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil || parsed["nextLink"] != "next-1" || parsed["more"] != true {
+		t.Errorf("JSON = %s (err %v), want the nextLink", out.String(), err)
+	}
+	out.Reset()
+	if err := f.PrintPage("messages", columns, PageOf(map[string]any{"value": []any{map[string]any{}, map[string]any{}}}, "messages").Limit(1)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"more": true`) {
+		t.Errorf("JSON = %s, want it to say that rows were cut", out.String())
+	}
+
+	out.Reset()
+	f.Format = FormatPlain
+	if err := f.PrintPage("messages", columns, page); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "NAME\none\n" || !strings.Contains(notes.String(), "there are more") {
+		t.Errorf("TSV = %q, notes = %q; want only rows on stdout and a note beside it", out.String(), notes.String())
 	}
 }
 
@@ -514,7 +559,7 @@ func TestPrintListFromData_JSON(t *testing.T) {
 		},
 	}
 
-	if err := f.PrintListFromData("items", columns, data, 1, "items", "value"); err != nil {
+	if err := f.PrintListFromData("items", columns, data, 1); err != nil {
 		t.Fatalf("PrintListFromData failed: %v", err)
 	}
 
@@ -533,7 +578,7 @@ func TestPrintListFromData_FallsBackToItem(t *testing.T) {
 	f := &Formatter{Format: FormatJSON, Writer: &buf}
 	columns := []Column{{Header: "NAME", Extract: func(r map[string]any) string { return getString(r, "name") }}}
 
-	if err := f.PrintListFromData("items", columns, map[string]any{"message": "ok"}, 0, "items"); err != nil {
+	if err := f.PrintListFromData("items", columns, map[string]any{"message": "ok"}, 0); err != nil {
 		t.Fatalf("PrintListFromData failed: %v", err)
 	}
 

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"maps"
 	"strings"
 	"testing"
 )
@@ -152,25 +153,35 @@ func TestSchemaRegistry_NilInputSchema(t *testing.T) {
 	}
 }
 
-func TestSchemaRegistry_EmptySchema(t *testing.T) {
-	tools := []ToolInfo{
-		{
-			Name: "FlexibleTool",
-			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
-			},
-		},
+// Servers reject arguments a tool does not declare, though the published
+// schemas rarely say so.
+func TestSchemaRegistry_UndeclaredArguments(t *testing.T) {
+	object := func(extra map[string]any) map[string]any {
+		schema := map[string]any{"type": "object", "properties": map[string]any{"chatId": map[string]any{"type": "string"}}}
+		maps.Copy(schema, extra)
+		return schema
 	}
-
-	reg, err := NewSchemaRegistry(tools)
+	reg, err := NewSchemaRegistry([]ToolInfo{
+		{Name: "NoArguments", InputSchema: map[string]any{"type": "object"}},
+		{Name: "Declared", InputSchema: object(nil)},
+		{Name: "Open", InputSchema: object(map[string]any{"additionalProperties": true})},
+		{Name: "Closed", InputSchema: object(map[string]any{"additionalProperties": false})},
+		{Name: "Composed", InputSchema: object(map[string]any{"allOf": []any{map[string]any{"type": "object"}}})},
+	})
 	if err != nil {
-		t.Fatalf("NewSchemaRegistry: %v", err)
+		t.Fatal(err)
 	}
-
-	result := reg.Validate("FlexibleTool", map[string]any{"any": "args"})
-	if !result.Valid {
-		t.Errorf("expected valid for empty schema, got errors: %v", result.Errors)
+	args := map[string]any{"chatId": "c", "userId": "u"}
+	for tool, wantValid := range map[string]bool{"NoArguments": false, "Declared": false, "Open": true, "Closed": false, "Composed": true} {
+		if result := reg.Validate(tool, args); result.Valid != wantValid {
+			t.Errorf("%s: valid = %v (%v), want %v", tool, result.Valid, result.Errors, wantValid)
+		}
+	}
+	if errs := reg.Validate("Declared", args).Errors; len(errs) != 1 || !strings.Contains(errs[0], "/userId") {
+		t.Errorf("errors = %v, want one naming /userId", errs)
+	}
+	if result := reg.Validate("NoArguments", map[string]any{}); !result.Valid {
+		t.Errorf("no arguments: %v", result.Errors)
 	}
 }
 

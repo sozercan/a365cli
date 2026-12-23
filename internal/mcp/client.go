@@ -35,16 +35,16 @@ type Client struct {
 	httpClient            *http.Client
 	responseHeaderTimeout time.Duration
 	sessionID             string
+	initialized           bool
 	nextID                atomic.Int64
 	verbose               VerboseLogger
 	maxRetries            int
 	retryBaseDelay        time.Duration
 }
 
-// NewClient creates a new MCP client for the given endpoint.
-func NewClient(endpoint string, tokenProvider TokenProvider) *Client {
-	responseHeaderTimeout := config.MCPResponseHeaderTimeout(serviceNameFromEndpoint(endpoint))
-
+// NewClient creates an MCP client for the given endpoint. responseHeaderTimeout
+// bounds how long a response may take to start (0 waits indefinitely).
+func NewClient(endpoint string, tokenProvider TokenProvider, responseHeaderTimeout time.Duration) *Client {
 	return &Client{
 		endpoint:              endpoint,
 		tokenProvider:         tokenProvider,
@@ -53,6 +53,7 @@ func NewClient(endpoint string, tokenProvider TokenProvider) *Client {
 			Transport: &http.Transport{
 				DialContext:           (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
 				TLSHandshakeTimeout:   10 * time.Second,
+				IdleConnTimeout:       30 * time.Second,
 				ResponseHeaderTimeout: responseHeaderTimeout,
 			},
 			CheckRedirect: func(_ *http.Request, via []*http.Request) error {
@@ -88,27 +89,6 @@ func endpointForLog(raw string) string {
 	return u.String()
 }
 
-func serviceNameFromEndpoint(endpoint string) string {
-	trimmed := strings.TrimSuffix(endpoint, "/")
-	if trimmed == "" {
-		return ""
-	}
-
-	lastSlash := strings.LastIndex(trimmed, "/")
-	serverName := trimmed
-	if lastSlash >= 0 {
-		serverName = trimmed[lastSlash+1:]
-	}
-
-	for service, knownServerName := range config.Servers {
-		if knownServerName == serverName {
-			return service
-		}
-	}
-
-	return ""
-}
-
 // SetVerbose enables verbose logging of MCP requests and responses.
 func (c *Client) SetVerbose(logger VerboseLogger) {
 	c.verbose = logger
@@ -125,11 +105,16 @@ func (c *Client) nextRequestID() int {
 }
 
 // Initialize performs the MCP initialize handshake and stores the session ID.
-// If a valid cached session exists for this endpoint, the handshake is skipped.
+// If a valid cached session exists for this endpoint, or the client is already
+// initialized, the handshake is skipped.
 func (c *Client) Initialize(ctx context.Context) error {
+	if c.initialized {
+		return nil
+	}
 	// Try to reuse a cached session (best-effort).
 	if sid, ok := LoadSession(c.endpoint); ok {
 		c.sessionID = sid
+		c.initialized = true
 		c.logf("--- MCP reusing cached session for %s", endpointForLog(c.endpoint))
 		return nil
 	}
@@ -171,6 +156,7 @@ func (c *Client) doInitialize(ctx context.Context) error {
 		return fmt.Errorf("initialize: %w", resp.Error)
 	}
 
+	c.initialized = true
 	return nil
 }
 
@@ -251,7 +237,7 @@ func (c *Client) withSessionRetry(ctx context.Context, send func() (*JSONRPCResp
 	return send()
 }
 
-// ListToolsCached returns tools from the session cache if available and fresh.
+// ListToolsCached returns the cached tool catalog if it is fresh.
 // On a cache miss, it calls ListTools and caches the result for future use.
 func (c *Client) ListToolsCached(ctx context.Context) ([]ToolInfo, error) {
 	if tools := LoadTools(c.endpoint); len(tools) > 0 {
@@ -286,15 +272,15 @@ func (c *Client) ListToolsCached(ctx context.Context) ([]ToolInfo, error) {
 // as a 503 from an upstream service, are not retried.
 func isSessionError(resp *JSONRPCResponse, err error) bool {
 	if err != nil {
-		status, body, ok := httpErrorStatus(err)
-		if !ok {
+		var httpErr *HTTPStatusError
+		if !errors.As(err, &httpErr) {
 			return false
 		}
-		switch status {
+		switch httpErr.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
 			return true
 		case http.StatusBadRequest, http.StatusNotFound:
-			return strings.Contains(strings.ToLower(body), "session")
+			return strings.Contains(strings.ToLower(httpErr.Body), "session")
 		}
 		return false
 	}
@@ -302,24 +288,6 @@ func isSessionError(resp *JSONRPCResponse, err error) bool {
 		return strings.Contains(strings.ToLower(resp.Error.Message), "session")
 	}
 	return false
-}
-
-// httpErrorStatus parses the "HTTP <status>: <body>" errors doRequest returns.
-func httpErrorStatus(err error) (int, string, bool) {
-	msg := err.Error()
-	rest, ok := strings.CutPrefix(msg, "HTTP ")
-	if !ok {
-		return 0, "", false
-	}
-	code, body, ok := strings.Cut(rest, ":")
-	if !ok {
-		return 0, "", false
-	}
-	status, convErr := strconv.Atoi(code)
-	if convErr != nil {
-		return 0, "", false
-	}
-	return status, body, true
 }
 
 // doRequest sends a JSON-RPC request and parses the SSE response.
@@ -384,6 +352,8 @@ func (c *Client) doRequest(ctx context.Context, rpcReq JSONRPCRequest) (*JSONRPC
 		// Plain JSON response
 		rpcResp = &JSONRPCResponse{}
 		err = json.NewDecoder(resp.Body).Decode(rpcResp)
+		// Reach the end of the body, so that the connection can be reused.
+		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
 	}
 
 	if err != nil {

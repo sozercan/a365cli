@@ -18,7 +18,7 @@ import (
 
 // Work IQ has its own Entra resource, so its requests must carry the Work IQ
 // token while gateway requests keep the agent365 token.
-func TestNewMCPClientUsesWorkIQTokenForWorkIQEndpoint(t *testing.T) {
+func TestEachServiceGetsItsOwnToken(t *testing.T) {
 	var mu sync.Mutex
 	seen := map[string]string{} // path -> bearer token
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,24 +39,24 @@ func TestNewMCPClientUsesWorkIQTokenForWorkIQEndpoint(t *testing.T) {
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"structuredContent":{"ok":true}}}`, req.ID)
 	}))
 	defer server.Close()
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
-	t.Setenv("A365_WORKIQ_ENDPOINT", server.URL+"/"+config.WorkIQServer+"/")
+	t.Setenv("A365_WORKIQ_ENDPOINT", server.URL+"/WorkIQ/")
 	t.Setenv("HOME", t.TempDir())
 
 	ctx := &Context{
 		Ctx:                 context.Background(),
+		Gateway:             config.Gateway{ServersURL: server.URL},
 		TokenProvider:       func(context.Context) (string, error) { return "gateway-token", nil },
 		WorkIQTokenProvider: func(context.Context) (string, error) { return "workiq-token", nil },
 		Output:              output.NewFormatter("json"),
 	}
-	if _, err := ctx.CallToolData(config.Endpoint("workiq"), "ask", "ask", map[string]any{"question": "hi"}); err != nil {
+	if _, err := ctx.Read(config.MustService("workiq"), "ask", "ask", map[string]any{"question": "hi"}); err != nil {
 		t.Fatalf("workiq call: %v", err)
 	}
-	if _, err := ctx.CallToolData(config.Endpoint("mail"), "GetMessage", "get message", map[string]any{}); err != nil {
+	if _, err := ctx.Read(config.MustService("mail"), "GetMessage", "get message", map[string]any{}); err != nil {
 		t.Fatalf("mail call: %v", err)
 	}
 
-	if got := seen["/"+config.WorkIQServer+"/"]; got != "workiq-token" {
+	if got := seen["/WorkIQ/"]; got != "workiq-token" {
 		t.Errorf("Work IQ request token = %q, want workiq-token", got)
 	}
 	if got := seen["/mcp_MailTools/"]; got != "gateway-token" {
@@ -70,13 +70,13 @@ func TestWorkIQTokensRequireSignIn(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("A365_WORKIQ_CLIENT_ID", "")
 	ctx := &Context{Ctx: context.Background(), NoInput: true}
-	if _, err := ctx.workIQTokens(context.Background()); err == nil || !strings.Contains(err.Error(), "'a365 auth login'") {
+	if _, err := ctx.tokens(config.MustService("workiq")); err == nil || !strings.Contains(err.Error(), "'a365 auth login'") {
 		t.Fatalf("err = %v, want a hint to run 'a365 auth login'", err)
 	}
 
 	t.Setenv("A365_WORKIQ_CLIENT_ID", "00000000-0000-0000-0000-000000000000")
 	ctx = &Context{Ctx: context.Background(), NoInput: true}
-	if _, err := ctx.workIQTokens(context.Background()); err == nil || !strings.Contains(err.Error(), "auth login --workiq") {
+	if _, err := ctx.tokens(config.MustService("workiq")); err == nil || !strings.Contains(err.Error(), "auth login --workiq") {
 		t.Fatalf("err = %v, want a hint to run 'a365 auth login --workiq'", err)
 	}
 }

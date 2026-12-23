@@ -26,10 +26,10 @@ type ChatsCmd struct {
 
 // ChatsListCmd lists recent chats.
 type ChatsListCmd struct {
-	Topic string   `help:"Filter chats by topic (case-insensitive, partial match)" optional:""`
-	UPNs  []string `name:"upn" help:"Filter to chats with any of these members (UPN emails)" optional:""`
-	All   bool     `help:"Scan every chat instead of stopping after about 200" optional:""`
-	Max   int      `help:"Maximum number of results" default:"50"`
+	Topic commands.NonEmpty `help:"Filter chats by topic (case-insensitive, partial match)" optional:""`
+	UPNs  []string          `name:"upn" help:"Filter to chats with any of these members (UPN emails)" optional:""`
+	All   bool              `help:"Scan every chat instead of stopping after about 200" optional:""`
+	Max   int               `help:"Maximum number of results" default:"50"`
 }
 
 func (c *ChatsListCmd) Run(ctx *commands.Context) error {
@@ -37,14 +37,12 @@ func (c *ChatsListCmd) Run(ctx *commands.Context) error {
 	if len(c.UPNs) > 0 {
 		args["memberUpns"] = c.UPNs
 	}
-	if c.Topic != "" {
-		args["topic"] = c.Topic
-	}
+	commands.SetNonEmpty(args, "topic", c.Topic)
 	if c.All {
 		args["fetchAllPages"] = true
 	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "ListChats", "list chats", args)
+	data, err := ctx.Read(teamsService, "ListChats", "list chats", args)
 	if err != nil {
 		return err
 	}
@@ -57,7 +55,7 @@ type ChatsGetCmd struct {
 }
 
 func (c *ChatsGetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(teamsEndpoint(), "GetChat", "get chat", map[string]any{
+	data, err := ctx.Read(teamsService, "GetChat", "get chat", map[string]any{
 		"chatId": c.ChatID,
 	})
 	if err != nil {
@@ -73,13 +71,13 @@ type ChatsMessagesCmd struct {
 }
 
 func (c *ChatsMessagesCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(teamsEndpoint(), "ListChatMessages", "list chat messages", map[string]any{
+	page, err := ctx.ReadList(teamsService, "ListChatMessages", "list chat messages", map[string]any{
 		"chatId": c.ChatID,
-	})
+	}, "messages", messagePaging, c.Max)
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintListFromData("messages", output.MessagesColumns, data, c.Max)
+	return ctx.Output.PrintPage("messages", output.MessagesColumns, page)
 }
 
 // ChatsSendCmd sends a message to a chat.
@@ -90,36 +88,15 @@ type ChatsSendCmd struct {
 }
 
 func (c *ChatsSendCmd) Run(ctx *commands.Context) error {
-	toolName := "SendMessageToChat"
-	args := map[string]any{"chatId": c.ChatID}
-	display := map[string]any{"contentLength": len(c.Message)}
-	if c.present() {
-		toolName = "SendFileToChat"
-		var err error
-		if display, err = addFileArgs(args, c.Attachment, c.Message); err != nil {
-			return err
-		}
-	} else {
-		if c.Message == "" {
-			return fmt.Errorf("pass a message, or --file/--url to send a file")
-		}
-		if err := c.validate(); err != nil {
-			return err
-		}
-		args["content"] = c.Message
-	}
-	if ctx.DryRun {
-		display["action"] = "chats.send"
-		display["chatId"] = c.ChatID
-		return ctx.ValidateDryRun(teamsEndpoint(), toolName,
-			fmt.Sprintf("send message to chat %s", c.ChatID), display, args)
-	}
-
-	data, err := ctx.CallToolData(teamsEndpoint(), toolName, "send message", args)
+	op, err := messageOperation(chatMessages, c.Message, c.Attachment)
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Message sent", data)
+	op.Args["chatId"], op.Preview["chatId"] = c.ChatID, c.ChatID
+	op.Action = "chats.send"
+	op.Summary = fmt.Sprintf("send message to chat %s", c.ChatID)
+	op.Done = "Message sent"
+	return ctx.Execute(op)
 }
 
 // ChatsSendSelfCmd sends a message/note to yourself in Teams.
@@ -129,18 +106,18 @@ type ChatsSendSelfCmd struct {
 
 func (c *ChatsSendSelfCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"content": c.Message}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "SendMessageToSelf", "send message to self", map[string]any{
-			"action":        "chats.send-self",
-			"contentLength": len(c.Message),
-		}, args)
-	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "SendMessageToSelf", "send to self", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Message sent to self", data)
+	return ctx.Execute(commands.Operation{
+		Service: teamsService,
+		Tool:    "SendMessageToSelf",
+		Args:    args,
+		Action:  "chats.send-self",
+		Summary: "send message to self",
+		Preview: map[string]any{
+			"contentLength": len(c.Message),
+		},
+		Done: "Message sent to self",
+	})
 }
 
 // ChatsGetMessageCmd gets a specific message from a chat.
@@ -150,7 +127,7 @@ type ChatsGetMessageCmd struct {
 }
 
 func (c *ChatsGetMessageCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(teamsEndpoint(), "GetChatMessage", "get message", map[string]any{
+	data, err := ctx.Read(teamsService, "GetChatMessage", "get message", map[string]any{
 		"chatId":    c.ChatID,
 		"messageId": c.MessageID,
 	})
@@ -177,24 +154,20 @@ func (c *ChatsCreateCmd) Run(ctx *commands.Context) error {
 	if c.Topic != "" {
 		args["topic"] = c.Topic
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "CreateChat",
-			fmt.Sprintf("create %s chat with %d members", c.Type, len(c.Members)),
-			map[string]any{
-				"action":      "chats.create",
-				"chatType":    c.Type,
-				"memberCount": len(c.Members),
-				"topicLength": len(c.Topic),
-			},
-			args,
-		)
-	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "CreateChat", "create chat", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Chat created", data)
+	return ctx.Execute(commands.Operation{
+		Service: teamsService,
+		Tool:    "CreateChat",
+		Args:    args,
+		Action:  "chats.create",
+		Summary: fmt.Sprintf("create %s chat with %d members", c.Type, len(c.Members)),
+		Preview: map[string]any{
+			"chatType":    c.Type,
+			"memberCount": len(c.Members),
+			"topicLength": len(c.Topic),
+		},
+		Done: "Chat created",
+	})
 }
 
 // ChatsDeleteCmd deletes a chat.
@@ -204,23 +177,16 @@ type ChatsDeleteCmd struct {
 
 func (c *ChatsDeleteCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"chatId": c.ChatID}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "DeleteChat",
-			fmt.Sprintf("delete chat %s", c.ChatID),
-			map[string]any{"action": "chats.delete", "chatId": c.ChatID},
-			args,
-		)
-	}
 
-	if err := ctx.Confirm(fmt.Sprintf("delete chat %s", c.ChatID)); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(teamsEndpoint(), "DeleteChat", "delete chat", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Chat deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: teamsService,
+		Tool:    "DeleteChat",
+		Args:    args,
+		Action:  "chats.delete",
+		Summary: fmt.Sprintf("delete chat %s", c.ChatID),
+		Preview: map[string]any{"chatId": c.ChatID},
+		Done:    "Chat deleted",
+	})
 }
 
 // ChatsUpdateCmd updates a group chat's topic.
@@ -234,19 +200,16 @@ func (c *ChatsUpdateCmd) Run(ctx *commands.Context) error {
 		"chatId": c.ChatID,
 		"topic":  c.Topic,
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "UpdateChat",
-			fmt.Sprintf("update chat %s topic", c.ChatID),
-			map[string]any{"action": "chats.update", "chatId": c.ChatID, "topicLength": len(c.Topic)},
-			args,
-		)
-	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "UpdateChat", "update chat", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Chat updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: teamsService,
+		Tool:    "UpdateChat",
+		Args:    args,
+		Action:  "chats.update",
+		Summary: fmt.Sprintf("update chat %s topic", c.ChatID),
+		Preview: map[string]any{"chatId": c.ChatID, "topicLength": len(c.Topic)},
+		Done:    "Chat updated",
+	})
 }
 
 // --- Message mutation commands ---
@@ -264,24 +227,20 @@ func (c *ChatsUpdateMessageCmd) Run(ctx *commands.Context) error {
 		"messageId": c.MessageID,
 		"content":   c.Content,
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "UpdateChatMessage",
-			fmt.Sprintf("update message %s in chat %s", c.MessageID, c.ChatID),
-			map[string]any{
-				"action":        "chats.update-message",
-				"chatId":        c.ChatID,
-				"messageId":     c.MessageID,
-				"contentLength": len(c.Content),
-			},
-			args,
-		)
-	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "UpdateChatMessage", "update message", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Message updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: teamsService,
+		Tool:    "UpdateChatMessage",
+		Args:    args,
+		Action:  "chats.update-message",
+		Summary: fmt.Sprintf("update message %s in chat %s", c.MessageID, c.ChatID),
+		Preview: map[string]any{
+			"chatId":        c.ChatID,
+			"messageId":     c.MessageID,
+			"contentLength": len(c.Content),
+		},
+		Done: "Message updated",
+	})
 }
 
 // ChatsDeleteMessageCmd deletes a chat message.
@@ -295,23 +254,16 @@ func (c *ChatsDeleteMessageCmd) Run(ctx *commands.Context) error {
 		"chatId":    c.ChatID,
 		"messageId": c.MessageID,
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "DeleteChatMessage",
-			fmt.Sprintf("delete message %s in chat %s", c.MessageID, c.ChatID),
-			map[string]any{"action": "chats.delete-message", "chatId": c.ChatID, "messageId": c.MessageID},
-			args,
-		)
-	}
 
-	if err := ctx.Confirm(fmt.Sprintf("delete message %s in chat %s", c.MessageID, c.ChatID)); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(teamsEndpoint(), "DeleteChatMessage", "delete message", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Message deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: teamsService,
+		Tool:    "DeleteChatMessage",
+		Args:    args,
+		Action:  "chats.delete-message",
+		Summary: fmt.Sprintf("delete message %s in chat %s", c.MessageID, c.ChatID),
+		Preview: map[string]any{"chatId": c.ChatID, "messageId": c.MessageID},
+		Done:    "Message deleted",
+	})
 }
 
 // --- Chat member commands ---
@@ -322,13 +274,13 @@ type ChatsListMembersCmd struct {
 }
 
 func (c *ChatsListMembersCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(teamsEndpoint(), "ListChatMembers", "list chat members", map[string]any{
+	data, err := ctx.Read(teamsService, "ListChatMembers", "list chat members", map[string]any{
 		"chatId": c.ChatID,
 	})
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintListFromData("members", output.MembersColumns, data, 0, "members", "value")
+	return ctx.Output.PrintListFromData("members", output.MembersColumns, data, 0)
 }
 
 // ChatsAddMemberCmd adds a member to a chat.
@@ -346,22 +298,18 @@ func (c *ChatsAddMemberCmd) Run(ctx *commands.Context) error {
 	if c.Guest {
 		args["isGuest"] = true
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(teamsEndpoint(), "AddChatMember",
-			fmt.Sprintf("add member to chat %s", c.ChatID),
-			map[string]any{
-				"action":                 "chats.add-member",
-				"chatId":                 c.ChatID,
-				"memberIdentifierLength": len(c.UPN),
-				"guest":                  c.Guest,
-			},
-			args,
-		)
-	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "AddChatMember", "add chat member", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation(fmt.Sprintf("Member %s added to chat", c.UPN), data)
+	return ctx.Execute(commands.Operation{
+		Service: teamsService,
+		Tool:    "AddChatMember",
+		Args:    args,
+		Action:  "chats.add-member",
+		Summary: fmt.Sprintf("add member to chat %s", c.ChatID),
+		Preview: map[string]any{
+			"chatId":                 c.ChatID,
+			"memberIdentifierLength": len(c.UPN),
+			"guest":                  c.Guest,
+		},
+		Done: fmt.Sprintf("Member %s added to chat", c.UPN),
+	})
 }

@@ -19,9 +19,7 @@ import (
 	"github.com/sozercan/a365cli/internal/output"
 )
 
-func workIQEndpoint() string {
-	return config.Endpoint("workiq")
-}
+var workIQService = config.MustService("workiq")
 
 // WorkIQCmd groups Work IQ subcommands.
 type WorkIQCmd struct {
@@ -42,11 +40,11 @@ type WorkIQCmd struct {
 
 // etagHeaders returns the If-Match header Work IQ forwards for optimistic
 // concurrency, or nil when no ETag is given.
-func etagHeaders(etag string) map[string]any {
+func etagHeaders(etag commands.NonEmpty) map[string]any {
 	if etag == "" {
 		return nil
 	}
-	return map[string]any{"If-Match": etag}
+	return map[string]any{"If-Match": string(etag)}
 }
 
 // jsonBody validates a JSON argument and returns it in the JSON-encoded
@@ -63,11 +61,11 @@ func jsonBody(raw string) (string, error) {
 // ChatCmd chats with Microsoft 365 Copilot through Work IQ's ask tool: one
 // question when a message is given, otherwise an interactive prompt.
 type ChatCmd struct {
-	Message        string   `arg:"" help:"Question to ask" optional:""`
-	ConversationID string   `name:"conversation-id" help:"Conversation ID for follow-up questions" optional:""`
-	Agent          string   `help:"Agent name or ID to route questions to (see agents)" optional:""`
-	FileURLs       []string `name:"file-url" help:"OneDrive or SharePoint file URL to use as context (repeatable)" optional:""`
-	TimeZone       string   `name:"timezone" help:"IANA time zone for times in answers (default: this machine's time zone)" optional:""`
+	Message        string            `arg:"" help:"Question to ask" optional:""`
+	ConversationID commands.NonEmpty `name:"conversation-id" help:"Conversation ID for follow-up questions" optional:""`
+	Agent          commands.NonEmpty `help:"Agent name or ID to route questions to (see agents)" optional:""`
+	FileURLs       []string          `name:"file-url" help:"OneDrive or SharePoint file URL to use as context (repeatable)" optional:""`
+	TimeZone       commands.NonEmpty `name:"timezone" help:"IANA time zone for times in answers (default: this machine's time zone)" optional:""`
 }
 
 // chatRetryDelay is how long chat waits before resending a question the
@@ -80,23 +78,23 @@ func (c *ChatCmd) Run(ctx *commands.Context) error {
 		return fmt.Errorf("question required in non-interactive mode")
 	}
 	if c.Agent != "" {
-		id, err := resolveAgent(ctx, c.Agent)
+		id, err := resolveAgent(ctx, string(c.Agent))
 		if err != nil {
 			return err
 		}
-		c.Agent = id
+		c.Agent = commands.NonEmpty(id)
 	}
 	if c.TimeZone == "" {
-		c.TimeZone = localTimeZone()
+		c.TimeZone = commands.NonEmpty(localTimeZone())
 	}
 	if question != "" {
-		data, _, err := c.ask(ctx, question, c.ConversationID)
+		data, _, err := c.ask(ctx, question, string(c.ConversationID))
 		if err != nil {
 			return err
 		}
 		return printChatResponse(ctx, data)
 	}
-	return commands.RunChatLoop(os.Stdin, os.Stderr, c.ConversationID,
+	return commands.RunChatLoop(os.Stdin, os.Stderr, string(c.ConversationID),
 		func(question, conversationID string) (map[string]any, string, error) {
 			return c.ask(ctx, question, conversationID)
 		},
@@ -111,19 +109,15 @@ func (c *ChatCmd) ask(ctx *commands.Context, question, conversationID string) (m
 	defer stopSpinner()
 
 	args := map[string]any{"question": question}
-	if c.Agent != "" {
-		args["agentId"] = c.Agent
-	}
+	commands.SetNonEmpty(args, "agentId", c.Agent)
 	if conversationID != "" {
 		args["conversationId"] = conversationID
 	}
 	if len(c.FileURLs) > 0 {
 		args["fileUrls"] = c.FileURLs
 	}
-	if c.TimeZone != "" {
-		args["timeZone"] = c.TimeZone
-	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "ask", "chat", args)
+	commands.SetNonEmpty(args, "timeZone", c.TimeZone)
+	data, err := ctx.Read(workIQService, "ask", "chat", args)
 	var httpErr *mcp.HTTPStatusError
 	if errors.As(err, &httpErr) && httpErr.StatusCode >= 500 {
 		if ctx.Verbose {
@@ -134,7 +128,7 @@ func (c *ChatCmd) ask(ctx *commands.Context, question, conversationID string) (m
 			return nil, "", ctx.Ctx.Err()
 		case <-time.After(chatRetryDelay):
 		}
-		data, err = ctx.CallToolData(workIQEndpoint(), "ask", "chat", args)
+		data, err = ctx.Read(workIQService, "ask", "chat", args)
 	}
 	if err != nil {
 		return nil, "", err
@@ -143,58 +137,46 @@ func (c *ChatCmd) ask(ctx *commands.Context, question, conversationID string) (m
 	return data, nextConversationID, nil
 }
 
-// resolveAgent maps an agent name or ID to the ID Work IQ expects: an exact
-// ID, then a case-insensitive name, then a unique case-insensitive name prefix.
+// resolveAgent maps an agent name or ID to the ID Work IQ expects. The default
+// agent needs no lookup.
 func resolveAgent(ctx *commands.Context, query string) (string, error) {
-	data, err := ctx.CallToolData(workIQEndpoint(), "list_agents", "list agents", map[string]any{})
+	if query == defaultAgentID {
+		return defaultAgentID, nil
+	}
+	data, err := ctx.Read(workIQService, "list_agents", "list agents", map[string]any{})
 	if err != nil {
 		return "", fmt.Errorf("resolve agent %q: %w", query, err)
 	}
-	return matchAgent(output.ToRows(data, "items"), query)
+	return matchAgent(output.PageOf(data, "agents").Rows, query)
 }
 
 func matchAgent(rows []map[string]any, query string) (string, error) {
-	query = strings.TrimSpace(query)
-	type agent struct{ id, name string }
-	agents := make([]agent, 0, len(rows))
+	agents := make([]commands.AgentName, 0, len(rows))
 	for _, row := range rows {
 		id, _ := row["agentId"].(string)
 		name, _ := row["name"].(string)
 		if id = strings.TrimSpace(id); id != "" {
-			agents = append(agents, agent{id, strings.TrimSpace(name)})
+			agents = append(agents, commands.AgentName{ID: id, Name: strings.TrimSpace(name)})
 		}
 	}
-	for _, a := range agents {
-		if a.id == query {
-			return a.id, nil
+	matches := commands.MatchAgents(agents, query)
+	switch len(matches) {
+	case 0:
+		names := make([]string, len(agents))
+		for i, a := range agents {
+			names[i] = a.Name
 		}
-	}
-	lower := strings.ToLower(query)
-	for _, prefix := range []bool{false, true} {
-		var matches []agent
-		for _, a := range agents {
-			name := strings.ToLower(a.name)
-			if name == lower || (prefix && strings.HasPrefix(name, lower)) {
-				matches = append(matches, a)
-			}
+		sort.Strings(names)
+		return "", fmt.Errorf("unknown agent %q; available: %s (see 'a365 workiq agents')", query, strings.Join(names, ", "))
+	case 1:
+		return agents[matches[0]].ID, nil
+	default:
+		choices := make([]string, len(matches))
+		for i, m := range matches {
+			choices[i] = fmt.Sprintf("%s (%s)", agents[m].Name, agents[m].ID)
 		}
-		switch {
-		case len(matches) == 1:
-			return matches[0].id, nil
-		case len(matches) > 1:
-			names := make([]string, len(matches))
-			for i, a := range matches {
-				names[i] = fmt.Sprintf("%s (%s)", a.name, a.id)
-			}
-			return "", fmt.Errorf("agent %q is ambiguous: %s; pass an agent ID", query, strings.Join(names, ", "))
-		}
+		return "", fmt.Errorf("agent %q is ambiguous: %s; pass an agent ID", query, strings.Join(choices, ", "))
 	}
-	names := make([]string, len(agents))
-	for i, a := range agents {
-		names[i] = a.name
-	}
-	sort.Strings(names)
-	return "", fmt.Errorf("unknown agent %q; available: %s (see 'a365 workiq agents')", query, strings.Join(names, ", "))
 }
 
 // localTimeZone returns this machine's IANA time zone, from $TZ or the
@@ -247,11 +229,11 @@ func printChatResponse(ctx *commands.Context, data map[string]any) error {
 
 // RetrieveCmd retrieves grounding content.
 type RetrieveCmd struct {
-	Query    string   `arg:"" help:"What to search for"`
-	Agent    string   `help:"Agent ID to retrieve with" optional:""`
-	Strategy string   `help:"grounding (default; M365 index only) or copilot (adds connectors, Dataverse, and external sources)" enum:"grounding,copilot," default:""`
-	Sources  []string `name:"source" help:"Limit to sources: People, Meetings, OneDriveAndSharePoint, Email, TeamsMessages, GraphConnectors, Dataverse (repeatable)" enum:"People,Meetings,OneDriveAndSharePoint,Email,TeamsMessages,GraphConnectors,Dataverse" optional:""`
-	TimeZone string   `name:"timezone" help:"IANA time zone for dates in the results (default: this machine's time zone)" optional:""`
+	Query    string            `arg:"" help:"What to search for"`
+	Agent    commands.NonEmpty `help:"Agent name or ID to retrieve with (see agents)" optional:""`
+	Strategy string            `help:"grounding (default; M365 index only) or copilot (adds connectors, Dataverse, and external sources)" enum:"grounding,copilot," default:""`
+	Sources  []string          `name:"source" help:"Limit to sources: People, Meetings, OneDriveAndSharePoint, Email, TeamsMessages, GraphConnectors, Dataverse (repeatable)" enum:"People,Meetings,OneDriveAndSharePoint,Email,TeamsMessages,GraphConnectors,Dataverse" optional:""`
+	TimeZone commands.NonEmpty `name:"timezone" help:"IANA time zone for dates in the results (default: this machine's time zone)" optional:""`
 }
 
 // defaultAgentID is the built-in Microsoft 365 Copilot agent.
@@ -263,15 +245,11 @@ const defaultAgentID = "bizchat-as-gpt-scenario"
 // default, grounding, rejects them), which is chosen when none is given.
 func retrieveArgs(c RetrieveCmd) (map[string]any, error) {
 	args := map[string]any{"query": c.Query}
-	if c.Agent != "" {
-		args["agentId"] = c.Agent
-	}
+	commands.SetNonEmpty(args, "agentId", c.Agent)
 	if c.TimeZone == "" {
-		c.TimeZone = localTimeZone()
+		c.TimeZone = commands.NonEmpty(localTimeZone())
 	}
-	if c.TimeZone != "" {
-		args["timeZone"] = c.TimeZone
-	}
+	commands.SetNonEmpty(args, "timeZone", c.TimeZone)
 	strategy := c.Strategy
 	if len(c.Sources) > 0 {
 		if c.Agent != "" && c.Agent != defaultAgentID {
@@ -296,11 +274,18 @@ func retrieveArgs(c RetrieveCmd) (map[string]any, error) {
 }
 
 func (c *RetrieveCmd) Run(ctx *commands.Context) error {
+	if c.Agent != "" {
+		id, err := resolveAgent(ctx, string(c.Agent))
+		if err != nil {
+			return err
+		}
+		c.Agent = commands.NonEmpty(id)
+	}
 	args, err := retrieveArgs(*c)
 	if err != nil {
 		return err
 	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "retrieve", "retrieve", args)
+	data, err := ctx.Read(workIQService, "retrieve", "retrieve", args)
 	if err != nil {
 		return err
 	}
@@ -315,7 +300,7 @@ func (c *RetrieveCmd) Run(ctx *commands.Context) error {
 type AgentsCmd struct{}
 
 func (c *AgentsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(workIQEndpoint(), "list_agents", "list agents", map[string]any{})
+	data, err := ctx.Read(workIQService, "list_agents", "list agents", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -326,16 +311,14 @@ func (c *AgentsCmd) Run(ctx *commands.Context) error {
 
 // FetchCmd reads entities by path.
 type FetchCmd struct {
-	Paths []string `arg:"" help:"Relative Graph paths, e.g. /me/messages"`
-	Query string   `help:"Natural-language intent; enables untrusted-content sanitization of mail and events" optional:""`
+	Paths []string          `arg:"" help:"Relative Graph paths, e.g. /me/messages"`
+	Query commands.NonEmpty `help:"Natural-language intent; enables untrusted-content sanitization of mail and events" optional:""`
 }
 
 func (c *FetchCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"entityUrls": c.Paths}
-	if c.Query != "" {
-		args["query"] = c.Query
-	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "fetch", "fetch", args)
+	commands.SetNonEmpty(args, "query", c.Query)
+	data, err := ctx.Read(workIQService, "fetch", "fetch", args)
 	if err != nil {
 		return err
 	}
@@ -344,17 +327,15 @@ func (c *FetchCmd) Run(ctx *commands.Context) error {
 
 // DownloadCmd downloads binary content.
 type DownloadCmd struct {
-	Path   string `arg:"" help:"Relative path to binary content, e.g. /me/drive/items/{id}/content"`
-	Format string `help:"Convert on download, e.g. pdf (drive content only)" optional:""`
-	Out    string `help:"Write the decoded bytes to this file instead of printing base64" optional:"" type:"path"`
+	Path   string            `arg:"" help:"Relative path to binary content, e.g. /me/drive/items/{id}/content"`
+	Format commands.NonEmpty `help:"Convert on download, e.g. pdf (drive content only)" optional:""`
+	Out    string            `help:"Write the decoded bytes to this file instead of printing base64" optional:"" type:"path"`
 }
 
 func (c *DownloadCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"path": c.Path}
-	if c.Format != "" {
-		args["format"] = c.Format
-	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "fetch_blob", "fetch blob", args)
+	commands.SetNonEmpty(args, "format", c.Format)
+	data, err := ctx.Read(workIQService, "fetch_blob", "fetch blob", args)
 	if err != nil {
 		return err
 	}
@@ -391,22 +372,23 @@ func (c *CreateCmd) Run(ctx *commands.Context) error {
 		return err
 	}
 	args := map[string]any{"parentUrl": c.ParentPath, "jsonBody": body}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(workIQEndpoint(), "create_entity", fmt.Sprintf("create an entity in %s", c.ParentPath),
-			map[string]any{"action": "workiq.create", "path": c.ParentPath, "bodyLength": len(body)}, args)
-	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "create_entity", "create entity", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Created", data)
+
+	return ctx.Execute(commands.Operation{
+		Service: workIQService,
+		Tool:    "create_entity",
+		Args:    args,
+		Action:  "workiq.create",
+		Summary: fmt.Sprintf("create an entity in %s", c.ParentPath),
+		Preview: map[string]any{"path": c.ParentPath, "bodyLength": len(body)},
+		Done:    "Created",
+	})
 }
 
 // UpdateCmd updates an entity.
 type UpdateCmd struct {
-	Path string `arg:"" help:"Entity path, e.g. /me/messages/{id}"`
-	Body string `arg:"" help:"Fields to change, as JSON"`
-	ETag string `name:"etag" help:"Only update if the entity still has this @odata.etag" optional:""`
+	Path string            `arg:"" help:"Entity path, e.g. /me/messages/{id}"`
+	Body string            `arg:"" help:"Fields to change, as JSON"`
+	ETag commands.NonEmpty `name:"etag" help:"Only update if the entity still has this @odata.etag" optional:""`
 }
 
 func (c *UpdateCmd) Run(ctx *commands.Context) error {
@@ -418,21 +400,22 @@ func (c *UpdateCmd) Run(ctx *commands.Context) error {
 	if h := etagHeaders(c.ETag); h != nil {
 		args["headers"] = h
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(workIQEndpoint(), "update_entity", fmt.Sprintf("update %s", c.Path),
-			map[string]any{"action": "workiq.update", "path": c.Path, "bodyLength": len(body)}, args)
-	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "update_entity", "update entity", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Updated", data)
+
+	return ctx.Execute(commands.Operation{
+		Service: workIQService,
+		Tool:    "update_entity",
+		Args:    args,
+		Action:  "workiq.update",
+		Summary: fmt.Sprintf("update %s%s", c.Path, commands.IfUnchanged(c.ETag)),
+		Preview: map[string]any{"path": c.Path, "bodyLength": len(body)},
+		Done:    "Updated",
+	})
 }
 
 // DeleteCmd deletes an entity.
 type DeleteCmd struct {
-	Path string `arg:"" help:"Entity path, e.g. /me/messages/{id}"`
-	ETag string `name:"etag" help:"Only delete if the entity still has this @odata.etag" optional:""`
+	Path string            `arg:"" help:"Entity path, e.g. /me/messages/{id}"`
+	ETag commands.NonEmpty `name:"etag" help:"Only delete if the entity still has this @odata.etag" optional:""`
 }
 
 func (c *DeleteCmd) Run(ctx *commands.Context) error {
@@ -440,19 +423,15 @@ func (c *DeleteCmd) Run(ctx *commands.Context) error {
 	if h := etagHeaders(c.ETag); h != nil {
 		args["headers"] = h
 	}
-	action := fmt.Sprintf("delete %s", c.Path)
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(workIQEndpoint(), "delete_entity", action,
-			map[string]any{"action": "workiq.delete", "path": c.Path}, args)
-	}
-	if err := ctx.Confirm(action); err != nil {
-		return err
-	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "delete_entity", "delete entity", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: workIQService,
+		Tool:    "delete_entity",
+		Args:    args,
+		Action:  "workiq.delete",
+		Summary: fmt.Sprintf("delete %s%s", c.Path, commands.IfUnchanged(c.ETag)),
+		Preview: map[string]any{"path": c.Path},
+		Done:    "Deleted",
+	})
 }
 
 // ActionCmd runs a side-effect action.
@@ -472,15 +451,16 @@ func (c *ActionCmd) Run(ctx *commands.Context) error {
 		return err
 	}
 	args := map[string]any{"actionUrl": c.Path, "jsonBody": body}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(workIQEndpoint(), "do_action", fmt.Sprintf("run action %s", c.Path),
-			map[string]any{"action": "workiq.action", "path": c.Path, "bodyLength": len(c.Body)}, args)
-	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "do_action", "run action", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Action completed", data)
+
+	return ctx.Execute(commands.Operation{
+		Service: workIQService,
+		Tool:    "do_action",
+		Args:    args,
+		Action:  "workiq.action",
+		Summary: fmt.Sprintf("run action %s", c.Path),
+		Preview: map[string]any{"path": c.Path, "bodyLength": len(c.Body)},
+		Done:    "Action completed",
+	})
 }
 
 // CallCmd calls a read function.
@@ -498,7 +478,7 @@ func (c *CallCmd) Run(ctx *commands.Context) error {
 		}
 		args["jsonBody"] = body
 	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "call_function", "call function", args)
+	data, err := ctx.Read(workIQService, "call_function", "call function", args)
 	if err != nil {
 		return err
 	}
@@ -513,7 +493,7 @@ type PathsCmd struct {
 }
 
 func (c *PathsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(workIQEndpoint(), "search_paths", "search paths", map[string]any{"query": c.Query})
+	data, err := ctx.Read(workIQService, "search_paths", "search paths", map[string]any{"query": c.Query})
 	if err != nil {
 		return err
 	}
@@ -532,7 +512,7 @@ func (c *SchemaCmd) Run(ctx *commands.Context) error {
 	if c.Format != "" {
 		args["format"] = c.Format
 	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "get_schema", "get schema", args)
+	data, err := ctx.Read(workIQService, "get_schema", "get schema", args)
 	if err != nil {
 		return err
 	}
@@ -551,14 +531,11 @@ func (c *DiscoverCmd) Run(ctx *commands.Context) error {
 	if c.Max < 1 || c.Max > 20 {
 		return fmt.Errorf("--max must be between 1 and 20")
 	}
-	args := map[string]any{"intent": c.Intent}
-	if c.Max != 10 {
-		args["top"] = c.Max
-	}
+	args := map[string]any{"intent": c.Intent, "top": c.Max}
 	if len(c.Types) > 0 {
 		args["types"] = c.Types
 	}
-	data, err := ctx.CallToolData(workIQEndpoint(), "discover", "find artifacts", args)
+	data, err := ctx.Read(workIQService, "discover", "find artifacts", args)
 	if err != nil {
 		return err
 	}

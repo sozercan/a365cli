@@ -6,12 +6,12 @@ Read, search, send, and manage Outlook email. Also available as `a365 email`.
 
 | Command | Description | Key Arguments |
 |---------|-------------|---------------|
-| `mail search` | Search emails (OData query) | `<query>` `--max` |
+| `mail search` | Search emails by phrase or OData query | `<query>` `--max` |
 | `mail search-nl` | Search emails (natural language) | `<query>` |
 | `mail get` | Get an email by ID | `<message-id>` |
 | `mail send` | Send an email | `<to...>` `--subject` `--body` `--cc` `--bcc` |
-| `mail reply` | Reply to an email | `<message-id>` `<comment>` `--send` |
-| `mail reply-all` | Reply all to an email | `<message-id>` `<comment>` `--send` |
+| `mail reply` | Reply to an email | `<message-id>` `<comment>` `--no-send` (draft) |
+| `mail reply-all` | Reply all to an email | `<message-id>` `<comment>` `--no-send` (draft) |
 | `mail forward` | Forward an email | `<message-id>` `<to...>` `--comment` |
 | `mail delete` | Delete an email | `<message-id>` |
 | `mail flag` | Flag or unflag an email | `<message-id>` `<status>` (Flagged\|Complete\|NotFlagged) |
@@ -24,15 +24,19 @@ Read, search, send, and manage Outlook email. Also available as `a365 email`.
 | `mail delete-attachment` | Delete an attachment | `<message-id>` `<attachment-id>` |
 | `mail update-draft` | Update a draft email | `<message-id>` `--subject` `--body` `--to` `--cc` `--bcc` |
 | `mail draft-attachments` | Add attachments to a draft | `<message-id>` `<uris...>` |
-| `mail reply-thread` | Reply with full conversation thread | `<message-id>` |
-| `mail reply-all-thread` | Reply-all with full conversation thread | `<message-id>` |
-| `mail forward-thread` | Forward with full conversation thread | `<message-id>` |
+| `mail reply-thread` | Reply with full conversation thread; drafts unless `--send` is given | `<message-id>` `[comment]` `--send` |
+| `mail reply-all-thread` | Reply-all with full conversation thread; drafts unless `--send` is given | `<message-id>` `[comment]` `--send` |
+| `mail forward-thread` | Forward with full conversation thread | `<message-id>` `<to...>` `--comment` |
 
 ## Examples
 
 ```bash
-# Search for recent emails about a topic (OData)
-a365 mail search '?$search="quarterly review"' --max 5
+# Search for a phrase; quotes and other KQL syntax work as in Outlook
+a365 mail search "quarterly review" --max 5
+a365 mail search 'subject:"q3 plan"'
+
+# Search with OData query parameters, starting with ?
+a365 mail search '?$filter=isRead eq false' --max 50
 
 # Search using natural language
 a365 mail search-nl "emails from John about the budget report"
@@ -67,8 +71,9 @@ a365 mail attachments AAMkAGI2...
 # Delete an email (prompts for confirmation)
 a365 mail delete AAMkAGI2...
 
-# Update an email's subject and importance
+# Update an email's subject and importance, or clear its categories
 a365 mail update AAMkAGI2... --subject "Updated subject" --importance High
+a365 mail update AAMkAGI2... --categories ""
 
 # Download an attachment
 a365 mail download AAMkAGI2... AAMkAttach...
@@ -86,12 +91,13 @@ a365 mail update-draft AAMkAGI2... --to bob@contoso.com --body "Revised content"
 # Add attachments to a draft by URI
 a365 mail draft-attachments AAMkAGI2... https://example.com/file1.pdf https://example.com/file2.docx
 
-# Reply with the full conversation thread included
-a365 mail reply-thread AAMkAGI2...
+# Draft a reply with the full conversation thread included, then send it
+a365 mail reply-thread AAMkAGI2... "See the thread below."
+a365 mail send-draft DRAFT_ID
 
-# Reply-all with full thread
-a365 mail reply-all-thread AAMkAGI2...
+# Reply-all with full thread, at once
+a365 mail reply-all-thread AAMkAGI2... "See the thread below." --send
 
 # Forward with full thread
-a365 mail forward-thread AAMkAGI2...
+a365 mail forward-thread AAMkAGI2... dave@contoso.com --comment "FYI"
 ```

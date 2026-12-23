@@ -17,14 +17,14 @@ func TestNewOneDriveWriteCommandsDryRunMatchServerSchemas(t *testing.T) {
 	if err := os.WriteFile(path, []byte("secret-bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	transfer := ODRTransferArgs{ItemID: "item-1", DestFolderID: "folder-2", NewName: "copy.pdf"}
 	tests := []struct {
 		tool string
 		cmd  interface{ Run(*commands.Context) error }
 	}{
 		{"createSmallBinaryFileInMyOnedrive", &ODRUploadCmd{Path: path, ParentID: "folder-1"}},
-		{"copyFileOrFolderInMyOnedrive", &ODRCpCmd{ODRTransferArgs: transfer}},
-		{"moveFileOrFolderInMyOnedrive", &ODRMoveCmd{ODRTransferArgs: transfer}},
+		{"copyFileOrFolderInMyOnedrive", &ODRCpCmd{ItemID: "item-1", DestFolderID: "folder-2", NewName: "copy.pdf"}},
+		{"moveFileOrFolderInMyOnedrive", &ODRMvCmd{ItemID: "item-1", DestFolderID: "folder-2", NewName: "copy.pdf"}},
+		{"moveSmallFileInMyOnedrive", &ODRMvCmd{ItemID: "item-1", DestFolderID: "folder-2", ETag: "etag-1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.tool, func(t *testing.T) {
@@ -77,10 +77,19 @@ func TestODRCpShowsOperationTokenInTableOutput(t *testing.T) {
 		"copyFileOrFolderInMyOnedrive": `{"operationToken":"op-123"}`,
 	})
 	ctx.Output.Format = output.FormatHuman
-	if err := (&ODRCpCmd{ODRTransferArgs: ODRTransferArgs{ItemID: "item-1", DestFolderID: "folder-1"}}).Run(ctx); err != nil {
+	if err := (&ODRCpCmd{ItemID: "item-1", DestFolderID: "folder-1"}).Run(ctx); err != nil {
 		t.Fatalf("Run() error: %v", err)
 	}
 	if !strings.Contains(buf.String(), "op-123") {
 		t.Errorf("output %q missing the operation token", buf.String())
+	}
+}
+
+func TestODRGetTakesOneReference(t *testing.T) {
+	ctx, _ := testutil.SetupTestServer(t, nil)
+	for _, cmd := range []*ODRGetCmd{{}, {FileOrFolderID: "item-1", URL: "https://contoso.sharepoint.com/a.docx"}} {
+		if err := cmd.Run(ctx); err == nil {
+			t.Errorf("%+v: expected an argument error", *cmd)
+		}
 	}
 }

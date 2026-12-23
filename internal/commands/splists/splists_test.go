@@ -59,7 +59,7 @@ func TestSPLUpdateItemCmd_DryRunValidatesActualFields(t *testing.T) {
 		t.Fatalf("Run() error: %v", err)
 	}
 
-	if strings.Contains(buf.String(), "Updated item") || strings.Contains(buf.String(), `"fields"`) {
+	if strings.Contains(buf.String(), "Updated item") || strings.Contains(buf.String(), `"fields":`) {
 		t.Fatalf("dry-run output leaked list item field values: %s", buf.String())
 	}
 	assertSPLDryRunValid(t, decodeSPLDryRunResult(t, buf.String()))

@@ -8,9 +8,7 @@ import (
 	"github.com/sozercan/a365cli/internal/config"
 )
 
-func w365Endpoint() string {
-	return config.Endpoint("w365")
-}
+var w365Service = config.MustService("w365")
 
 // W365Cmd groups Windows 365 for Agents session subcommands.
 type W365Cmd struct {
@@ -21,11 +19,11 @@ type W365Cmd struct {
 
 // W365StartCmd starts a session.
 type W365StartCmd struct {
-	Kind    string `help:"Session kind: local, human, or agentic (default: the environment's default)" enum:"local,human,agentic," default:""`
-	Width   int    `help:"Display width in pixels" optional:""`
-	Height  int    `help:"Display height in pixels" optional:""`
-	Browser string `help:"Browser mode: chromium or legacy" enum:"chromium,legacy," default:""`
-	Pool    string `help:"Assigned pool ID (requires --kind)" optional:""`
+	Kind    string            `help:"Session kind: local, human, or agentic (default: the environment's default)" enum:"local,human,agentic," default:""`
+	Width   int               `help:"Display width in pixels" optional:""`
+	Height  int               `help:"Display height in pixels" optional:""`
+	Browser string            `help:"Browser mode: chromium or legacy" enum:"chromium,legacy," default:""`
+	Pool    commands.NonEmpty `help:"Assigned pool ID (requires --kind)" optional:""`
 }
 
 func (c *W365StartCmd) Run(ctx *commands.Context) error {
@@ -46,7 +44,7 @@ func (c *W365StartCmd) Run(ctx *commands.Context) error {
 		props["browserMode"] = c.Browser
 	}
 	if c.Pool != "" {
-		props["poolId"] = c.Pool
+		props["poolId"] = string(c.Pool)
 	}
 	args := map[string]any{}
 	if c.Kind != "" {
@@ -56,24 +54,19 @@ func (c *W365StartCmd) Run(ctx *commands.Context) error {
 		args["sessionProperties"] = props
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(w365Endpoint(), "mcp_W365ComputerUse_StartSession", "start a W365 session",
-			map[string]any{
-				"action":     "w365.start",
-				"kind":       c.Kind,
-				"properties": props,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(w365Endpoint(), "mcp_W365ComputerUse_StartSession", "start session", args)
-	if err != nil {
-		return err
-	}
-	// The session ID (for get/end) and any connectivityUrl (human sign-in)
-	// must be visible in table output too.
-	return ctx.Output.PrintMutationResult("Session started", data)
+	return ctx.Execute(commands.Operation{
+		Service: w365Service,
+		Tool:    "mcp_W365ComputerUse_StartSession",
+		Args:    args,
+		Action:  "w365.start",
+		Summary: "start a W365 session",
+		Preview: map[string]any{
+			"kind":       c.Kind,
+			"properties": props,
+		},
+		Done:       "Session started",
+		ShowResult: true,
+	})
 }
 
 // W365GetCmd gets session details.
@@ -82,7 +75,7 @@ type W365GetCmd struct {
 }
 
 func (c *W365GetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(w365Endpoint(), "mcp_W365ComputerUse_GetSessionDetails", "get session", map[string]any{
+	data, err := ctx.Read(w365Service, "mcp_W365ComputerUse_GetSessionDetails", "get session", map[string]any{
 		"sessionId": c.SessionID,
 	})
 	if err != nil {
@@ -98,17 +91,14 @@ type W365EndCmd struct {
 
 func (c *W365EndCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"sessionId": c.SessionID}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(w365Endpoint(), "mcp_W365ComputerUse_EndSession",
-			fmt.Sprintf("end W365 session %s", c.SessionID),
-			map[string]any{"action": "w365.end", "sessionId": c.SessionID},
-			args,
-		)
-	}
 
-	data, err := ctx.CallToolData(w365Endpoint(), "mcp_W365ComputerUse_EndSession", "end session", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Session ended", data)
+	return ctx.Execute(commands.Operation{
+		Service: w365Service,
+		Tool:    "mcp_W365ComputerUse_EndSession",
+		Args:    args,
+		Action:  "w365.end",
+		Summary: fmt.Sprintf("end W365 session %s", c.SessionID),
+		Preview: map[string]any{"sessionId": c.SessionID},
+		Done:    "Session ended",
+	})
 }

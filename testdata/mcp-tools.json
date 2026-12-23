@@ -82,6 +82,7 @@
   },
   "admin365": {
     "server": "mcp_AdminTools",
+    "unavailable": "reports 'MCP server not found' and lists no tools",
     "tools": []
   },
   "calendar": {
@@ -1983,6 +1984,11 @@
         }
       }
     ]
+  },
+  "nlweb": {
+    "server": "mcp_NLWeb",
+    "unavailable": "returned HTTP 403 (invalid_audience)",
+    "tools": []
   },
   "onedrive-remote": {
     "server": "mcp_OneDriveRemoteServer",
@@ -5999,6 +6005,11 @@
         }
       }
     ]
+  },
+  "triggers": {
+    "server": "mcp_TaskPersonalizationServer",
+    "unavailable": "returned HTTP 403 (invalid_audience)",
+    "tools": []
   },
   "w365": {
     "server": "mcp_W365ComputerUse",

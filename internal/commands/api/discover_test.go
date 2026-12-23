@@ -2,58 +2,31 @@ package api
 
 import "testing"
 
-func TestDiscoverURL(t *testing.T) {
-	tests := []struct {
-		name    string
-		baseURL string
-		want    string
-		wantErr bool
-	}{
-		{
-			name:    "servers suffix",
-			baseURL: "https://example.com/agents/servers/",
-			want:    "https://example.com/agents/discoverToolServers",
-		},
-		{
-			name:    "agents suffix",
-			baseURL: "https://example.com/agents/",
-			want:    "https://example.com/agents/discoverToolServers",
-		},
-		{
-			name:    "servers no trailing slash",
-			baseURL: "https://example.com/agents/servers",
-			want:    "https://example.com/agents/discoverToolServers",
-		},
-		{
-			name:    "agents no trailing slash",
-			baseURL: "https://example.com/agents",
-			want:    "https://example.com/agents/discoverToolServers",
-		},
-		{
-			name:    "invalid server endpoint",
-			baseURL: "https://example.com/agents/servers/mcp_TeamsServer/",
-			wantErr: true,
-		},
+func TestParseCatalog(t *testing.T) {
+	const entry = `{"mcpServerName":"mcp_MailTools","url":"https://example.com/mail","scope":"Mail","audience":"aud"}`
+	want := catalogServer{Name: "mcp_MailTools", URL: "https://example.com/mail", Scope: "Mail", Audience: "aud"}
+	for _, body := range []string{
+		`[` + entry + `]`,
+		`{"mcpServers":[` + entry + `]}`,
+		`{"servers":[` + entry + `]}`,
+		`{"value":[{"name":"mcp_MailTools","endpoint":"https://example.com/mail","scope":"Mail","audience":"aud"}]}`,
+	} {
+		if got, err := parseCatalog([]byte(body)); err != nil || len(got) != 1 || got[0] != want {
+			t.Errorf("parseCatalog(%s) = %+v, %v", body, got, err)
+		}
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := discoverURL(tt.baseURL)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("discoverURL(%q) error = %v, wantErr %v", tt.baseURL, err, tt.wantErr)
-			}
-			if got != tt.want {
-				t.Fatalf("discoverURL(%q) = %q, want %q", tt.baseURL, got, tt.want)
-			}
-		})
+	for _, body := range []string{`{"error":"x"}`, `not json`} {
+		if got, err := parseCatalog([]byte(body)); err == nil {
+			t.Errorf("parseCatalog(%s) = %+v, want an error", body, got)
+		}
 	}
 }
 
 func TestDiscoverRowsHidesCustomServersAndMarksConfigured(t *testing.T) {
-	servers := []map[string]any{
-		{"mcpServerName": "OOB_0001", "scope": "McpServers.DataverseCustom.All"},
-		{"mcpServerName": "mcp_MailTools", "url": "https://example.com/mail", "audience": "aud"},
-		{"mcpServerName": "mcp_JiraServer", "scope": "Jira"},
+	servers := []catalogServer{
+		{Name: "OOB_0001", Scope: "McpServers.DataverseCustom.All"},
+		{Name: "mcp_MailTools", URL: "https://example.com/mail", Audience: "aud"},
+		{Name: "mcp_JiraServer", Scope: "Jira"},
 	}
 
 	rows := discoverRows(servers, false)

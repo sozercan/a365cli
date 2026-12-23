@@ -21,15 +21,21 @@ type PlannerCmd struct {
 type PlannerGroupsCmd struct{}
 
 func (c *PlannerGroupsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(plannerEndpoint(), "GetUserGroups", "list groups", map[string]any{})
+	data, err := ctx.Read(plannerService, "GetUserGroups", "list groups", map[string]any{})
 	if err != nil {
 		return err
 	}
 	return ctx.Output.PrintItem(data)
 }
 
-func plannerEndpoint() string {
-	return config.Endpoint("planner")
+var plannerService = config.MustService("planner")
+
+// titleChange builds the update of a plan, task, or goal: its title is the one
+// field the CLI can change, and none of them can be without one.
+func titleChange(idArg, id string, title commands.NonEmpty) (map[string]any, error) {
+	return commands.Changes(map[string]any{idArg: id}, func(args map[string]any) {
+		commands.SetNonEmpty(args, "title", title)
+	}, "--title")
 }
 
 // --- Plans ---
@@ -47,11 +53,11 @@ type PlansListCmd struct {
 }
 
 func (c *PlansListCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(plannerEndpoint(), "QueryPlans", "list plans", map[string]any{})
+	data, err := ctx.Read(plannerService, "QueryPlans", "list plans", map[string]any{})
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintListFromData("plans", output.PlannerPlanColumns, data, c.Max, "plans", "value")
+	return ctx.Output.PrintListFromData("plans", output.PlannerPlanColumns, data, c.Max)
 }
 
 type PlansGetCmd struct {
@@ -59,7 +65,7 @@ type PlansGetCmd struct {
 }
 
 func (c *PlansGetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(plannerEndpoint(), "GetPlan", "get plan", map[string]any{"planId": c.ID})
+	data, err := ctx.Read(plannerService, "GetPlan", "get plan", map[string]any{"planId": c.ID})
 	if err != nil {
 		return err
 	}
@@ -73,38 +79,37 @@ type PlansCreateCmd struct {
 func (c *PlansCreateCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"title": c.Title}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(plannerEndpoint(), "CreatePlan", fmt.Sprintf("create plan %q", c.Title),
-			map[string]any{"action": "planner.create-plan", "title": c.Title}, args)
-	}
-	data, err := ctx.CallToolData(plannerEndpoint(), "CreatePlan", "create plan", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Plan created", data)
+	return ctx.Execute(commands.Operation{
+		Service: plannerService,
+		Tool:    "CreatePlan",
+		Args:    args,
+		Action:  "planner.create-plan",
+		Summary: fmt.Sprintf("create plan %q", c.Title),
+		Preview: map[string]any{"title": c.Title},
+		Done:    "Plan created",
+	})
 }
 
 type PlansUpdateCmd struct {
-	ID    string `arg:"" help:"Plan ID"`
-	Title string `help:"New title" optional:""`
+	ID    string            `arg:"" help:"Plan ID"`
+	Title commands.NonEmpty `help:"New title" optional:""`
 }
 
 func (c *PlansUpdateCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{"planId": c.ID}
-	if c.Title != "" {
-		args["title"] = c.Title
-	}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(plannerEndpoint(), "UpdatePlan", fmt.Sprintf("update plan %s", c.ID),
-			map[string]any{"action": "planner.update-plan", "planId": c.ID}, args)
-	}
-
-	data, err := ctx.CallToolData(plannerEndpoint(), "UpdatePlan", "update plan", args)
+	args, err := titleChange("planId", c.ID, c.Title)
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Plan updated", data)
+
+	return ctx.Execute(commands.Operation{
+		Service: plannerService,
+		Tool:    "UpdatePlan",
+		Args:    args,
+		Action:  "planner.update-plan",
+		Summary: fmt.Sprintf("update plan %s", c.ID),
+		Preview: map[string]any{"planId": c.ID},
+		Done:    "Plan updated",
+	})
 }
 
 // --- Tasks ---
@@ -122,11 +127,11 @@ type TasksListCmd struct {
 }
 
 func (c *TasksListCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(plannerEndpoint(), "QueryTasksInPlan", "list tasks", map[string]any{"planId": c.PlanID})
+	data, err := ctx.Read(plannerService, "QueryTasksInPlan", "list tasks", map[string]any{"planId": c.PlanID})
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintListFromData("tasks", output.PlannerTaskColumns, data, c.Max, "tasks", "value")
+	return ctx.Output.PrintListFromData("tasks", output.PlannerTaskColumns, data, c.Max)
 }
 
 type TasksGetCmd struct {
@@ -134,7 +139,7 @@ type TasksGetCmd struct {
 }
 
 func (c *TasksGetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(plannerEndpoint(), "GetTask", "get task", map[string]any{"taskId": c.ID})
+	data, err := ctx.Read(plannerService, "GetTask", "get task", map[string]any{"taskId": c.ID})
 	if err != nil {
 		return err
 	}
@@ -152,38 +157,37 @@ func (c *TasksCreateCmd) Run(ctx *commands.Context) error {
 		"title":  c.Title,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(plannerEndpoint(), "CreateTask", fmt.Sprintf("create task %q in plan %s", c.Title, c.PlanID),
-			map[string]any{"action": "planner.create-task", "planId": c.PlanID, "title": c.Title}, args)
-	}
-	data, err := ctx.CallToolData(plannerEndpoint(), "CreateTask", "create task", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Task created", data)
+	return ctx.Execute(commands.Operation{
+		Service: plannerService,
+		Tool:    "CreateTask",
+		Args:    args,
+		Action:  "planner.create-task",
+		Summary: fmt.Sprintf("create task %q in plan %s", c.Title, c.PlanID),
+		Preview: map[string]any{"planId": c.PlanID, "title": c.Title},
+		Done:    "Task created",
+	})
 }
 
 type TasksUpdateCmd struct {
-	ID    string `arg:"" help:"Task ID"`
-	Title string `help:"New title" optional:""`
+	ID    string            `arg:"" help:"Task ID"`
+	Title commands.NonEmpty `help:"New title" optional:""`
 }
 
 func (c *TasksUpdateCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{"taskId": c.ID}
-	if c.Title != "" {
-		args["title"] = c.Title
-	}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(plannerEndpoint(), "UpdateTask", fmt.Sprintf("update task %s", c.ID),
-			map[string]any{"action": "planner.update-task", "taskId": c.ID}, args)
-	}
-
-	data, err := ctx.CallToolData(plannerEndpoint(), "UpdateTask", "update task", args)
+	args, err := titleChange("taskId", c.ID, c.Title)
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Task updated", data)
+
+	return ctx.Execute(commands.Operation{
+		Service: plannerService,
+		Tool:    "UpdateTask",
+		Args:    args,
+		Action:  "planner.update-task",
+		Summary: fmt.Sprintf("update task %s", c.ID),
+		Preview: map[string]any{"taskId": c.ID},
+		Done:    "Task updated",
+	})
 }
 
 // --- Goals ---
@@ -200,7 +204,7 @@ type GoalsListCmd struct {
 }
 
 func (c *GoalsListCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(plannerEndpoint(), "QueryGoalsInPlan", "list goals", map[string]any{"planId": c.PlanID})
+	data, err := ctx.Read(plannerService, "QueryGoalsInPlan", "list goals", map[string]any{"planId": c.PlanID})
 	if err != nil {
 		return err
 	}
@@ -212,7 +216,7 @@ type GoalsGetCmd struct {
 }
 
 func (c *GoalsGetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(plannerEndpoint(), "GetGoal", "get goal", map[string]any{"goalId": c.ID})
+	data, err := ctx.Read(plannerService, "GetGoal", "get goal", map[string]any{"goalId": c.ID})
 	if err != nil {
 		return err
 	}
@@ -230,36 +234,35 @@ func (c *GoalsCreateCmd) Run(ctx *commands.Context) error {
 		"title":  c.Title,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(plannerEndpoint(), "CreateGoal", fmt.Sprintf("create goal %q in plan %s", c.Title, c.PlanID),
-			map[string]any{"action": "planner.create-goal", "planId": c.PlanID, "title": c.Title}, args)
-	}
-	data, err := ctx.CallToolData(plannerEndpoint(), "CreateGoal", "create goal", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Goal created", data)
+	return ctx.Execute(commands.Operation{
+		Service: plannerService,
+		Tool:    "CreateGoal",
+		Args:    args,
+		Action:  "planner.create-goal",
+		Summary: fmt.Sprintf("create goal %q in plan %s", c.Title, c.PlanID),
+		Preview: map[string]any{"planId": c.PlanID, "title": c.Title},
+		Done:    "Goal created",
+	})
 }
 
 type GoalsUpdateCmd struct {
-	ID    string `arg:"" help:"Goal ID"`
-	Title string `help:"New title" optional:""`
+	ID    string            `arg:"" help:"Goal ID"`
+	Title commands.NonEmpty `help:"New title" optional:""`
 }
 
 func (c *GoalsUpdateCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{"goalId": c.ID}
-	if c.Title != "" {
-		args["title"] = c.Title
-	}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(plannerEndpoint(), "UpdateGoal", fmt.Sprintf("update goal %s", c.ID),
-			map[string]any{"action": "planner.update-goal", "goalId": c.ID}, args)
-	}
-
-	data, err := ctx.CallToolData(plannerEndpoint(), "UpdateGoal", "update goal", args)
+	args, err := titleChange("goalId", c.ID, c.Title)
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Goal updated", data)
+
+	return ctx.Execute(commands.Operation{
+		Service: plannerService,
+		Tool:    "UpdateGoal",
+		Args:    args,
+		Action:  "planner.update-goal",
+		Summary: fmt.Sprintf("update goal %s", c.ID),
+		Preview: map[string]any{"goalId": c.ID},
+		Done:    "Goal updated",
+	})
 }

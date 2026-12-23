@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -25,10 +27,6 @@ type APICoverageCmd struct {
 }
 
 func (c *APICoverageCmd) Run(ctx *commands.Context) error {
-	if err := ctx.EnsureAuth(); err != nil {
-		return err
-	}
-
 	snap, err := mcp.LoadSnapshot(c.Snapshot)
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && c.Write:
@@ -37,22 +35,10 @@ func (c *APICoverageCmd) Run(ctx *commands.Context) error {
 		return fmt.Errorf("load snapshot: %w (run from the repo root, or pass --snapshot)", err)
 	}
 
-	services := c.Services
-	if len(services) == 0 {
-		source := map[string]string{}
-		if c.Write {
-			source = config.Servers
-		} else {
-			for name, entry := range snap {
-				source[name] = entry.Server
-			}
-		}
-		for name := range source {
-			services = append(services, name)
-		}
-		sort.Strings(services)
+	services, err := c.services(snap)
+	if err != nil {
+		return err
 	}
-
 	results, err := listServiceTools(ctx, services)
 	if err != nil {
 		return err
@@ -60,15 +46,26 @@ func (c *APICoverageCmd) Run(ctx *commands.Context) error {
 	var rows []map[string]any
 	updated := 0
 	for i, service := range services {
-		result := results[i]
-		if result.err != nil {
-			rows = append(rows, coverageRow(service, "", "unreachable", result.err.Error()))
+		old, known := snap[service.Name]
+		if err := results[i].err; err != nil {
+			rows = append(rows, coverageRow(service.Name, "", "unreachable", err.Error()))
+			if c.Write && len(old.Tools) == 0 {
+				snap[service.Name] = unavailable(service, err)
+				updated++
+			}
 			continue
 		}
-		current := mcp.NewSnapshotServer(config.ResolveServer(service), result.tools)
-		rows = append(rows, diffSnapshot(service, snap[service], current)...)
+		current := mcp.NewSnapshotServer(service.Server, results[i].tools)
+		if len(current.Tools) == 0 {
+			current.Unavailable = noTools
+		}
+		if !known && !c.Write {
+			rows = append(rows, coverageRow(service.Name, "", "untracked", "not in the snapshot; add it with --write"))
+			continue
+		}
+		rows = append(rows, diffSnapshot(service.Name, old, current)...)
 		if c.Write {
-			snap[service] = current
+			snap[service.Name] = current
 			updated++
 		}
 	}
@@ -88,6 +85,45 @@ func (c *APICoverageCmd) Run(ctx *commands.Context) error {
 		return fmt.Errorf("%d difference(s) from %s; rerun with --write to update it", len(rows), c.Snapshot)
 	}
 	return nil
+}
+
+// services returns the services to check, each once however it was named.
+func (c *APICoverageCmd) services(snap mcp.Snapshot) ([]config.Service, error) {
+	names := c.Services
+	switch {
+	case len(names) > 0:
+	case c.Write:
+		return configuredServices(), nil
+	default:
+		// A service recorded as unavailable has nothing to compare.
+		for _, name := range slices.Sorted(maps.Keys(snap)) {
+			if snap[name].Unavailable == "" {
+				names = append(names, name)
+			}
+		}
+	}
+	var services []config.Service
+	for _, name := range names {
+		service, err := lookupService(name)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(services, func(s config.Service) bool { return s.Name == service.Name }) {
+			services = append(services, service)
+		}
+	}
+	return services, nil
+}
+
+// unavailable records a server that could not be read. Only the kind of failure
+// is kept: error text may name the tenant or the account.
+func unavailable(service config.Service, err error) mcp.SnapshotServer {
+	reason := "could not be reached"
+	var httpErr *mcp.HTTPStatusError
+	if errors.As(err, &httpErr) {
+		reason = fmt.Sprintf("returned HTTP %d", httpErr.StatusCode)
+	}
+	return mcp.SnapshotServer{Server: service.Server, Unavailable: reason, Tools: []mcp.ToolInfo{}}
 }
 
 func (c *APICoverageCmd) print(ctx *commands.Context, rows []map[string]any) error {

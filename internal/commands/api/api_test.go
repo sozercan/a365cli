@@ -57,9 +57,9 @@ func recordingServer(t *testing.T, tools ...string) (*commands.Context, func() [
 		}
 	}))
 	t.Cleanup(server.Close)
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
 	ctx := &commands.Context{
 		Ctx:           context.Background(),
+		Gateway:       config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(context.Context) (string, error) { return "token", nil },
 		Output:        &output.Formatter{Format: output.FormatJSON, Writer: &bytes.Buffer{}},
 	}
@@ -75,7 +75,7 @@ func recordingServer(t *testing.T, tools ...string) (*commands.Context, func() [
 func TestAPICallDryRunNeverCallsTheTool(t *testing.T) {
 	ctx, calls := recordingServer(t, "DeleteMessage")
 	ctx.DryRun = true
-	if err := (&APICallCmd{Service: "mail", Tool: "DeleteMessage", Args: `{"id":"1"}`}).Run(ctx); err != nil {
+	if err := (&APICallCmd{Service: "mail", Tool: "DeleteMessage", Args: "{}"}).Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if got := calls(); len(got) != 0 {
@@ -100,11 +100,19 @@ func TestAPICallFailedDryRunNeverCallsTheTool(t *testing.T) {
 	}
 }
 
-func TestAPICallDestructiveToolRequiresConfirmation(t *testing.T) {
-	for _, tool := range []string{"DeleteMessage", "deleteListItem", "remove_member"} {
+func TestAPICallConfirmsWhatCommandsConfirm(t *testing.T) {
+	for _, tt := range []struct{ service, tool, args string }{
+		{"mail", "DeleteMessage", "{}"},
+		{"calendar", "CancelEvent", `{"eventId":"1"}`},
+		{"admin", "mcp_Admin365_LicenseMgmtTools", `{"userId":"u","addLicenses":[],"removeLicenses":["sku"]}`},
+		{"sharepoint", "setSensitivityLabelOnFile", `{"documentLibraryId":"d","fileId":"f","sensitivityLabelId":""}`},
+		// A tool a365 has no command for may do anything.
+		{"mcp_JiraServer", "getIssue", "{}"},
+	} {
+		tool := tt.tool
 		ctx, calls := recordingServer(t, tool)
 		ctx.NoInput = true
-		err := (&APICallCmd{Service: "mail", Tool: tool, Args: "{}"}).Run(ctx)
+		err := (&APICallCmd{Service: tt.service, Tool: tool, Args: tt.args}).Run(ctx)
 		if err == nil || !strings.Contains(err.Error(), "without --force") {
 			t.Errorf("%s: err = %v, want a --force refusal", tool, err)
 		}
@@ -125,19 +133,16 @@ func TestAPICallSendsWhenForcedOrNonDestructive(t *testing.T) {
 	if err := (&APICallCmd{Service: "mail", Tool: "GetMessage", Args: "{}"}).Run(ctx); err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	if got := calls(); len(got) != 2 || got[0] != "DeleteMessage" || got[1] != "GetMessage" {
-		t.Errorf("tools/call sent = %v, want [DeleteMessage GetMessage]", got)
-	}
-}
-
-func TestIsDestructiveTool(t *testing.T) {
-	for name, want := range map[string]bool{
-		"DeleteMessage": true, "deleteListItem": true, "remove_member": true,
-		"GetMessage": false, "ListDeletedItems": false, "SendEmail": false,
+	for _, args := range []string{
+		`{"userId":"u","addLicenses":[{"skuId":"sku"}],"removeLicenses":[]}`,
+		`{"userId":"u","addLicenses":[{"skuId":"sku"}]}`,
 	} {
-		if got := isDestructiveTool(name); got != want {
-			t.Errorf("isDestructiveTool(%q) = %v, want %v", name, got, want)
+		if err := (&APICallCmd{Service: "admin", Tool: "mcp_Admin365_LicenseMgmtTools", Args: args}).Run(ctx); err != nil {
+			t.Fatalf("adding a license: %v", err)
 		}
+	}
+	if got := calls(); len(got) != 4 || got[0] != "DeleteMessage" || got[1] != "GetMessage" {
+		t.Errorf("tools/call sent = %v, want each call sent once", got)
 	}
 }
 
@@ -169,12 +174,12 @@ func TestServersProbeConcurrentAndOrdered(t *testing.T) {
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{}}`, req.ID)
 	}))
 	defer server.Close()
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
 	t.Setenv("A365_WORKIQ_ENDPOINT", server.URL+"/WorkIQ/")
 	token := func(context.Context) (string, error) { return "test", nil }
 	var buf bytes.Buffer
 	ctx := &commands.Context{
 		Ctx:                 t.Context(),
+		Gateway:             config.Gateway{ServersURL: server.URL},
 		TokenProvider:       token,
 		WorkIQTokenProvider: token,
 		Output:              &output.Formatter{Format: output.FormatJSON, Writer: &buf},
@@ -188,75 +193,51 @@ func TestServersProbeConcurrentAndOrdered(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Servers) != len(config.Servers) {
-		t.Fatalf("got %d servers, want %d", len(got.Servers), len(config.Servers))
+	if len(got.Servers) != len(config.Services) {
+		t.Fatalf("got %d servers, want %d", len(got.Servers), len(config.Services))
 	}
 	for i, row := range got.Servers {
-		if row.Server != config.Servers[row.Service] || row.Status != "no tools" || (i > 0 && row.Service <= got.Servers[i-1].Service) {
+		service := config.MustService(row.Service)
+		if row.Server != service.Server || row.Status != noTools || (i > 0 && row.Service <= got.Servers[i-1].Service) {
 			t.Errorf("unexpected probe row %d: %+v", i, row)
 		}
-		if id, ok := mcp.LoadSession(config.Endpoint(row.Service)); !ok || id != row.Server {
+		endpoint, err := service.Endpoint(ctx.Gateway)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id, ok := mcp.LoadSession(endpoint); !ok || id != row.Server {
 			t.Errorf("cached entry for %s = %q, want %q", row.Service, id, row.Server)
 		}
 	}
 }
 
-func TestListServiceToolsDeduplicatesEndpoints(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	var mu sync.Mutex
-	lists := map[string]int{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req mcp.JSONRPCRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Error(err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if req.Method == "tools/list" {
-			name := strings.Trim(r.URL.Path, "/")
-			mu.Lock()
-			lists[name]++
-			mu.Unlock()
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":%q}]}}`, req.ID, name)
-			return
-		}
-		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{}}`, req.ID)
-	}))
-	defer server.Close()
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
-	ctx := &commands.Context{Ctx: t.Context(), TokenProvider: func(context.Context) (string, error) { return "test", nil }}
-	services := []string{"mail", "mcp_TeamsServer", "mcp_MailTools", "teams", "mail"}
-	results, err := listServiceTools(ctx, services)
+// However a service is named, coverage checks it once, under its own name.
+func TestCoverageServicesDeduplicates(t *testing.T) {
+	cmd := &APICoverageCmd{Services: []string{"mail", "mcp_TeamsServer", "mcp_MailTools", "teams", "tasks", "mcp_JiraServer"}}
+	services, err := cmd.services(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != len(services) {
-		t.Fatalf("got %d results, want %d", len(results), len(services))
+	var names []string
+	for _, service := range services {
+		names = append(names, service.Name)
 	}
-	for i, service := range services {
-		result := results[i]
-		if result.err != nil || len(result.tools) != 1 || result.tools[0].Name != config.ResolveServer(service) {
-			t.Errorf("%s: tools = %v, err = %v", service, result.tools, result.err)
-		}
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(lists) != 2 || lists["mcp_MailTools"] != 1 || lists["mcp_TeamsServer"] != 1 {
-		t.Errorf("tools/list calls = %v, want one per endpoint", lists)
+	if got, want := strings.Join(names, " "), "mail teams triggers mcp_JiraServer"; got != want {
+		t.Errorf("services = %s, want %s", got, want)
 	}
 }
 
 func TestListServiceToolsConcurrencyLimit(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("A365_ENDPOINT", "http://localhost/")
 	synctest.Test(t, func(t *testing.T) {
-		services := make([]string, 27)
+		services := make([]config.Service, 27)
 		for i := range services {
-			services[i] = fmt.Sprintf("mcp_Test%d", i)
+			services[i] = config.Service{Name: fmt.Sprintf("test%d", i), Server: fmt.Sprintf("mcp_Test%d", i)}
 		}
 		var active, started atomic.Int32
 		ctx := &commands.Context{
-			Ctx: t.Context(),
+			Ctx:     t.Context(),
+			Gateway: config.Gateway{ServersURL: "http://localhost/"},
 			TokenProvider: func(context.Context) (string, error) {
 				started.Add(1)
 				if n := active.Add(1); n > 13 {

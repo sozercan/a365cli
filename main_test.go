@@ -1,77 +1,86 @@
 package main
 
 import (
-	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/commands"
+	"github.com/sozercan/a365cli/internal/config"
 )
 
-func TestValidateServiceTenant(t *testing.T) {
-	tests := []struct {
-		name             string
-		endpointOverride string
-		endpointTenantID string
-		wantErr          bool
+const testDirectory = "00000000-0000-0000-0000-000000000001"
+
+// writeLogin saves a login the way 'auth login' does. requestedTenant is the
+// tenant it asked for; empty leaves it unrecorded, as older versions did.
+func writeLogin(t *testing.T, requestedTenant string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), config.AuthRecordDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := `{"authority":"https://login.microsoftonline.com","clientId":"c","homeAccountId":"h","tenantId":"` + testDirectory + `","username":"alice@contoso.com","version":"1.0"`
+	if requestedTenant != "" {
+		record += `,"a365":{"requestedTenant":"` + requestedTenant + `"}`
+	}
+	if err := os.WriteFile(filepath.Join(dir, config.AuthRecordFile), []byte(record+"}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResolveGateway(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if got := resolveGateway("", "", ""); got != (config.Gateway{}) {
+		t.Errorf("without a login: %+v, want nothing known", got)
+	}
+
+	writeLogin(t, "contoso.com")
+	for name, tt := range map[string]struct {
+		override, configured, tenant string
+		want                         config.Gateway
 	}{
-		{name: "service requires concrete tenant", wantErr: true},
-		{name: "service accepts concrete tenant", endpointTenantID: "00000000-0000-0000-0000-000000000000"},
-		{name: "service accepts explicit endpoint", endpointOverride: "http://127.0.0.1:8080/"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := validateServiceTenant(tt.endpointOverride, tt.endpointTenantID)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("validateServiceTenant() error = %v, wantErr %v", err, tt.wantErr)
-			}
-		})
+		"follows the login":           {want: config.Gateway{DirectoryID: testDirectory}},
+		"domain that was signed in":   {tenant: "contoso.com", want: config.Gateway{DirectoryID: testDirectory}},
+		"another domain":              {tenant: "fabrikam.com"},
+		"configured endpoint":         {configured: "https://a.example.com/", want: config.Gateway{ServersURL: "https://a.example.com/", DirectoryID: testDirectory}},
+		"invalid configured endpoint": {configured: "http://a.example.com/", want: config.Gateway{DirectoryID: testDirectory}},
+		"override wins":               {override: "https://b.example.com/", configured: "https://a.example.com/", want: config.Gateway{ServersURL: "https://b.example.com/", DirectoryID: testDirectory}},
+	} {
+		if got := resolveGateway(tt.override, tt.configured, tt.tenant); got != tt.want {
+			t.Errorf("%s: %+v, want %+v", name, got, tt.want)
+		}
 	}
 }
 
-func TestPrepareAuthenticatedCommandReportsLoginBeforeTenant(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+// Commands need the sign-in of the service they call, no other, and hear about
+// a missing one before anything else.
+func TestCommandsRequireTheirServicesSignIn(t *testing.T) {
+	server := newContractServer(t)
+	noGateway := func(ctx *commands.Context) { ctx.TokenProvider, ctx.Gateway = nil, config.Gateway{} }
 
-	ctx := &commands.Context{
-		Ctx:     context.Background(),
-		NoInput: true,
+	for _, line := range [][]string{
+		{"teams", "list"},
+		{"teams", "list", "--dry-run"},
+		{"mail", "send-draft", "m"},
+		{"mail", "delete", "m"}, // before being asked to confirm
+		{"api", "servers", "--probe"},
+		{"api", "coverage", "mail"},
+	} {
+		if _, _, err := server.run(t, line, noGateway); err == nil || !strings.Contains(err.Error(), "'a365 auth login'") || errors.Is(err, config.ErrNoDirectory) {
+			t.Errorf("%q without a sign-in: err = %v, want to be told to sign in", line, err)
+		}
 	}
-	err := prepareAuthenticatedCommand(ctx, true, "", "")
-	if err == nil {
-		t.Fatal("expected authentication error")
-	}
-	if !strings.Contains(err.Error(), "a365 auth login") {
-		t.Fatalf("error = %q, want login guidance", err)
-	}
-	if strings.Contains(err.Error(), "Directory tenant ID") {
-		t.Fatalf("authentication error was masked by tenant validation: %q", err)
-	}
-}
-
-func TestPrepareAuthenticatedCommandSkipsNonServiceCommands(t *testing.T) {
-	if err := prepareAuthenticatedCommand(&commands.Context{}, false, "", ""); err != nil {
-		t.Fatalf("non-service command error: %v", err)
-	}
-}
-
-func TestTargetsWorkIQ(t *testing.T) {
-	tests := []struct {
-		cmd, tools, call string
-		want             bool
-	}{
-		{"api tools <service>", "workiq", "", true},
-		{"api tools <service> <tool>", "workiq", "", true},
-		{"api call <service> <tool> <args>", "", "workiq", true},
-		{"api tools <service>", "mail", "", false},
-		{"api call <service> <tool> <args>", "", "mcp_MailTools", false},
-		{"api servers", "", "", false},
-	}
-	for _, tt := range tests {
-		if got := targetsWorkIQ(tt.cmd, tt.tools, tt.call); got != tt.want {
-			t.Errorf("targetsWorkIQ(%q, %q, %q) = %v, want %v", tt.cmd, tt.tools, tt.call, got, tt.want)
+	for _, line := range [][]string{
+		{"workiq", "agents"},
+		{"api", "tools", "workiq"},
+		{"api", "call", "WorkIQ", "list_agents"},
+		{"api", "coverage", "workiq"},
+		{"api", "servers"},
+	} {
+		if _, _, err := server.run(t, line, noGateway); err != nil {
+			t.Errorf("%q without a gateway sign-in: %v", line, err)
 		}
 	}
 }

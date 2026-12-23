@@ -15,15 +15,13 @@ type MeCmd struct {
 	Reports MeReportsCmd `cmd:"" help:"Get a user's direct reports"`
 }
 
-func meEndpoint() string {
-	return config.Endpoint("me")
-}
+var meService = config.MustService("me")
 
 // MeWhoamiCmd gets your own profile.
 type MeWhoamiCmd struct{}
 
 func (c *MeWhoamiCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(meEndpoint(), "GetMyDetails", "get my details", map[string]any{})
+	data, err := ctx.Read(meService, "GetMyDetails", "get my details", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -36,7 +34,7 @@ type MeGetCmd struct {
 }
 
 func (c *MeGetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(meEndpoint(), "GetUserDetails", "get user", map[string]any{
+	data, err := ctx.Read(meService, "GetUserDetails", "get user", map[string]any{
 		"userIdentifier": c.User,
 	})
 	if err != nil {
@@ -51,25 +49,25 @@ type MeSearchCmd struct {
 }
 
 func (c *MeSearchCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(meEndpoint(), "GetMultipleUsersDetails", "search users", map[string]any{
+	data, err := ctx.Read(meService, "GetMultipleUsersDetails", "search users", map[string]any{
 		"searchValues": c.Query,
 	})
 	if err != nil {
 		return err
 	}
 
-	return ctx.Output.PrintListFromData("users", output.UserColumns, data, 0, "users", "value")
+	return ctx.Output.PrintListFromData("users", output.UserColumns, data, 0)
 }
 
 // MeManagerCmd gets a user's manager.
 type MeManagerCmd struct {
-	UserID string `arg:"" help:"User ID (GUID)"`
+	User commands.NonEmpty `arg:"" optional:"" help:"User UPN (email) or ID (default: you)"`
 }
 
 func (c *MeManagerCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(meEndpoint(), "GetManagerDetails", "get manager", map[string]any{
-		"userId": c.UserID,
-	})
+	args := map[string]any{}
+	commands.SetNonEmpty(args, "userId", c.User)
+	data, err := ctx.Read(meService, "GetManagerDetails", "get manager", args)
 	if err != nil {
 		return err
 	}
@@ -78,16 +76,16 @@ func (c *MeManagerCmd) Run(ctx *commands.Context) error {
 
 // MeReportsCmd gets a user's direct reports.
 type MeReportsCmd struct {
-	UserID string `arg:"" help:"User ID (GUID)"`
+	User commands.NonEmpty `arg:"" optional:"" help:"User UPN (email) or ID (default: you)"`
 }
 
 func (c *MeReportsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(meEndpoint(), "GetDirectReportsDetails", "get reports", map[string]any{
-		"userId": c.UserID,
-	})
+	args := map[string]any{}
+	commands.SetNonEmpty(args, "userId", c.User)
+	data, err := ctx.Read(meService, "GetDirectReportsDetails", "get reports", args)
 	if err != nil {
 		return err
 	}
 
-	return ctx.Output.PrintListFromData("directReports", output.UserColumns, data, 0, "directReports", "value")
+	return ctx.Output.PrintListFromData("directReports", output.UserColumns, data, 0)
 }

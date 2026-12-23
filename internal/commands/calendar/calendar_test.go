@@ -74,7 +74,7 @@ func TestCalCreateCmd_DryRunUsesLiveArgs(t *testing.T) {
 		End:       "2026-08-10T11:00:00",
 		Attendees: []string{attendee},
 		Body:      body,
-		IsOnline:  true,
+		IsOnline:  new(true),
 	}
 	if err := cmd.Run(ctx); err != nil {
 		t.Fatalf("Run() error: %v", err)
@@ -107,10 +107,10 @@ func TestCalUpdateCmd_DryRunValidatesActualArgs(t *testing.T) {
 
 	cmd := &CalUpdateCmd{
 		ID:      "evt-001",
-		Subject: "Updated subject",
+		Subject: new("Updated subject"),
 		Start:   "2026-08-11T09:00:00",
 		End:     "2026-08-11T09:30:00",
-		Body:    "Updated body",
+		Body:    new("Updated body"),
 	}
 	if err := cmd.Run(ctx); err != nil {
 		t.Fatalf("Run() error: %v", err)
