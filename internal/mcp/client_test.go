@@ -195,7 +195,7 @@ func TestRetryAfter(t *testing.T) {
 		after string
 		want  time.Duration
 	}{{429, "7", 7 * time.Second}, {429, "soon", 0}, {503, "7", 0}} {
-		_, err := (&Client{}).check(resp(tt.code, tt.after), nil) //nolint:bodyclose // a recorder's
+		_, err := (&Client{errorBodyWait: time.Second}).check(resp(tt.code, tt.after), nil) //nolint:bodyclose // a recorder's
 		if httpErr, ok := errors.AsType[*HTTPStatusError](err); !ok || httpErr.retryAfter != tt.want {
 			t.Errorf("%d, Retry-After %q: %+v, want %v", tt.code, tt.after, err, tt.want)
 		}
@@ -311,6 +311,34 @@ func TestConnectionReuse(t *testing.T) {
 		}
 		close(done)
 		server.Close()
+	}
+}
+
+// An error is retried or reported with what it says, even if the server never
+// ends its response.
+func TestErrorResponseHeldOpen(t *testing.T) {
+	done := make(chan struct{})
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, "slow down")
+		_ = http.NewResponseController(w).Flush()
+		<-done
+	}))
+	defer server.Close()
+	defer close(done)
+	client := NewClient(server.URL, func(context.Context) (string, error) { return "token", nil }, 0)
+	client.retryBaseDelay, client.errorBodyWait = time.Millisecond, 50*time.Millisecond
+	result := make(chan error, 1)
+	go func() { _, err := client.sendOnce(t.Context(), "tools/call", nil); result <- err }()
+	select {
+	case err := <-result:
+		if err == nil || err.Error() != "HTTP 429: slow down" || requests.Load() != 3 {
+			t.Errorf("err = %v after %d requests, want what the server said after 3", err, requests.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Errorf("the call hangs after %d request(s)", requests.Load())
 	}
 }
 

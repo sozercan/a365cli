@@ -42,6 +42,7 @@ type Client struct {
 	lastID         int
 	maxRetries     int
 	retryBaseDelay time.Duration
+	errorBodyWait  time.Duration // how long an error response may take to say what is wrong
 }
 
 // NewClient creates an MCP client for the given endpoint. responseHeaderTimeout
@@ -63,6 +64,7 @@ func NewClient(endpoint string, tokens TokenProvider, responseHeaderTimeout time
 		},
 		maxRetries:     2,
 		retryBaseDelay: time.Second,
+		errorBodyWait:  5 * time.Second,
 	}
 }
 
@@ -226,11 +228,8 @@ func (c *Client) sendOnce(ctx context.Context, method string, params any) (*Resu
 		rpc, err = parseSSE(resp.Body, id)
 	} else {
 		err = json.NewDecoder(resp.Body).Decode(rpc)
-		// Reach the end of the body, so that the connection can be reused, but
-		// do not wait for a server that keeps it open.
-		giveUp := time.AfterFunc(100*time.Millisecond, func() { resp.Body.Close() })
-		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
-		giveUp.Stop()
+		// Reach the end of the body, so that the connection can be reused.
+		readFor(100*time.Millisecond, resp.Body)
 	}
 	if err != nil {
 		return nil, err
@@ -311,12 +310,21 @@ func (c *Client) check(resp *http.Response, err error) (*http.Response, error) {
 		return resp, nil
 	}
 	defer resp.Body.Close()
-	text, _ := io.ReadAll(resp.Body)
+	text := readFor(c.errorBodyWait, resp.Body)
 	statusErr := &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(text)}
 	if secs, _ := strconv.Atoi(resp.Header.Get("Retry-After")); secs > 0 && resp.StatusCode == http.StatusTooManyRequests {
 		statusErr.retryAfter = time.Duration(secs) * time.Second
 	}
 	return nil, statusErr
+}
+
+// readFor reads the rest of a body, or what has arrived of it after a while: a
+// server may keep it open.
+func readFor(wait time.Duration, body io.ReadCloser) []byte {
+	giveUp := time.AfterFunc(wait, func() { body.Close() })
+	defer giveUp.Stop()
+	data, _ := io.ReadAll(body)
+	return data
 }
 
 // isTransient reports whether a failed request may be sent again. One that is
