@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -37,6 +38,7 @@ var sampleValues = map[string]string{
 	"config":          `{"site":"x"}`,
 	"body":            `{"x":1}`,
 	"timezone":        "UTC",
+	"width":           "800",
 }
 
 // sampleFile stands for the path of a file that exists.
@@ -57,7 +59,7 @@ var baseArgs = map[string][][]string{
 	"sharepoint label":        {{"x"}, {"--remove"}},
 	"onedrive-remote label":   {{"x"}, {"--remove"}},
 	"onedrive-remote get":     {{"--file-or-folder-id", "x"}, {"--url", "x"}},
-	"sharepoint get":          {{"x", "x"}, {"--url", "x"}},
+	"sharepoint get":          {{"library", "item"}, {"--url", "x"}},
 	"teams dm":                {{"x"}, {"--url", "x"}, {"--file", sampleFile}},
 	"teams chats send":        {{"x"}, {"--url", "x"}, {"--file", sampleFile}},
 	"teams channels post":     {{"x"}, {"--url", "x"}, {"--file", sampleFile}},
@@ -83,8 +85,8 @@ var extraLines = map[string][][]string{
 
 // toolReplies are for tools whose response the command reads further.
 var toolReplies = map[string]string{
-	"M365_Copilot_Get_Available_Agents": `{"availableAgents":[{"titleId":"t","name":"x","selector":"x"}]}`,
-	"list_agents":                       `[{"agentId":"x","name":"x"}]`,
+	"M365_Copilot_Get_Available_Agents": `{"availableAgents":[{"titleId":"title","name":"agent","selector":"agent-id"}]}`,
+	"list_agents":                       `[{"agentId":"agent-id","name":"agent"}]`,
 	"fetch_blob":                        `{"base64Content":"AAE="}`,
 }
 
@@ -101,6 +103,8 @@ type contractServer struct {
 	url   string
 	snap  mcp.Snapshot
 	calls []toolCall
+	// reply overrides the response to a tool when it returns one.
+	reply func(tool string) string
 }
 
 func newContractServer(t *testing.T) *contractServer {
@@ -135,10 +139,11 @@ func newContractServer(t *testing.T) *contractServer {
 				req.Params.Arguments = map[string]any{}
 			}
 			c.calls = append(c.calls, toolCall{service, req.Params.Name, req.Params.Arguments})
-			reply, ok := toolReplies[req.Params.Name]
-			if !ok {
-				reply = `{"message":"ok"}`
+			reply := toolReplies[req.Params.Name]
+			if reply == "" && c.reply != nil {
+				reply = c.reply(req.Params.Name)
 			}
+			reply = cmp.Or(reply, `{"message":"ok"}`)
 			result["content"] = []map[string]any{{"type": "text", "text": reply}}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -208,7 +213,7 @@ func commandLines(t *testing.T, node *kong.Node, path string) [][]string {
 		if value.Target.CanInt() {
 			return []string{"7"}
 		}
-		return []string{"x"}
+		return []string{value.Name} // tells arguments apart
 	}
 
 	required := strings.Fields(path)
