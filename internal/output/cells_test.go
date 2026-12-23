@@ -44,9 +44,9 @@ func TestTruncate(t *testing.T) {
 func TestFormatTime(t *testing.T) {
 	now := time.Now()
 	for input, want := range map[string]string{
-		"":                             "",
-		"not-a-date":                   "not-a-date",
-		now.UTC().Format(time.RFC3339): now.Format("15:04"),
+		"":                       "",
+		"not-a-date":             "not-a-date",
+		now.Format(time.RFC3339): now.Format("15:04"),
 		now.Add(-49 * time.Hour).Format(time.RFC3339):  now.Add(-49 * time.Hour).Format("Mon 15:04"),
 		now.Add(-240 * time.Hour).Format(time.RFC3339): now.Add(-240 * time.Hour).Format("Jan 2"),
 	} {

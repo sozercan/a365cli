@@ -26,6 +26,7 @@ func TestExtractContent(t *testing.T) {
 		"an array after a status":         {texts("Done.\n[{\"id\":\"1\"}]"), `{"items":[{"id":"1"}]}`},
 		"text":                            {texts("Message sent.", "Bye."), `{"message":"Message sent.\nBye."}`},
 		"broken JSON":                     {texts("[\n{\"id\":\"1\"}"), `{"message":"[\n{\"id\":\"1\"}"}`},
+		"a number out of range":           {texts(`{"id":"1","size":1e999}`), `{"message":"{\"id\":\"1\",\"size\":1e999}"}`},
 		"an inner response":               {texts(`{"rawResponse":"{\"value\":[]}","message":"ok"}`), `{"value":[]}`},
 		"an inner response of plain text": {texts(`{"rawResponse":"not json"}`), `{"rawResponse":"not json"}`},
 		"an inner null":                   {texts(`{"rawResponse":"null"}`), `{"rawResponse":"null"}`},

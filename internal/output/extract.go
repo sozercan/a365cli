@@ -44,10 +44,13 @@ func parseText(text string) map[string]any {
 	return nil
 }
 
-// parseJSON returns a JSON object, or an array as the "items" of one.
+// parseJSON returns a JSON object, or an array as the "items" of one. It returns
+// nil for JSON that cannot be read exactly, such as a number out of range.
 func parseJSON(text string) map[string]any {
 	var value any
-	_ = json.Unmarshal([]byte(text), &value)
+	if json.Unmarshal([]byte(text), &value) != nil {
+		return nil
+	}
 	switch value := value.(type) {
 	case map[string]any:
 		return unwrapRawResponse(value)

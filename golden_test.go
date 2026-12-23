@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alecthomas/kong"
 
@@ -49,7 +50,10 @@ func TestCommandsGolden(t *testing.T) {
 		}
 		return ""
 	}
-	t.Setenv("TZ", "UTC")
+	t.Setenv("TZ", "UTC") // which commands send
+	local := time.Local
+	time.Local = time.UTC // in which they show dates
+	t.Cleanup(func() { time.Local = local })
 	var golden bytes.Buffer
 	record := func(line []string) {
 		record(t, server, &golden, line)
