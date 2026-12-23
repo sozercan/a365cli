@@ -12,9 +12,7 @@ type NLWebCmd struct {
 	Sites NLWebSitesCmd `cmd:"" help:"List available NLWeb sites"`
 }
 
-func nlwebEndpoint() string {
-	return config.Endpoint("nlweb")
-}
+var nlwebService = config.MustService("nlweb")
 
 // NLWebAskCmd asks a natural language question.
 type NLWebAskCmd struct {
@@ -22,7 +20,7 @@ type NLWebAskCmd struct {
 }
 
 func (c *NLWebAskCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(nlwebEndpoint(), "ask", "ask", map[string]any{
+	data, err := ctx.Read(nlwebService, "ask", "ask", map[string]any{
 		"query": c.Query,
 	})
 	if err != nil {
@@ -37,7 +35,7 @@ type NLWebWhoCmd struct {
 }
 
 func (c *NLWebWhoCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(nlwebEndpoint(), "who", "who", map[string]any{
+	data, err := ctx.Read(nlwebService, "who", "who", map[string]any{
 		"query": c.Query,
 	})
 	if err != nil {
@@ -50,7 +48,7 @@ func (c *NLWebWhoCmd) Run(ctx *commands.Context) error {
 type NLWebSitesCmd struct{}
 
 func (c *NLWebSitesCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(nlwebEndpoint(), "list_sites", "list sites", map[string]any{})
+	data, err := ctx.Read(nlwebService, "list_sites", "list sites", map[string]any{})
 	if err != nil {
 		return err
 	}

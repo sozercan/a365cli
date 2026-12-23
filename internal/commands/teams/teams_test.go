@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/commands"
+	"github.com/sozercan/a365cli/internal/config"
 	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/output"
 	"github.com/sozercan/a365cli/internal/testutil"
@@ -154,16 +155,14 @@ func setupMockServer(t *testing.T, cfg mockServerConfig) (*commands.Context, *by
 		}
 	}))
 
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
-
 	var buf bytes.Buffer
 	ctx := &commands.Context{
-		Ctx: context.Background(),
+		Ctx:     context.Background(),
+		Gateway: config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(ctx context.Context) (string, error) {
 			return "test-token", nil
 		},
-		Output:  &output.Formatter{Format: output.FormatJSON, Writer: &buf},
-		UserUPN: "test@example.com",
+		Output: &output.Formatter{Format: output.FormatJSON, Writer: &buf},
 	}
 
 	cleanup := func() {
@@ -459,6 +458,49 @@ func TestSearchCmd_Run(t *testing.T) {
 	}
 }
 
+// A search that matched nothing is an empty list, not an unknown response.
+func TestSearchHits(t *testing.T) {
+	hit := `{"summary":"match","resource":{"id":"m1"}}`
+	for name, tt := range map[string]struct {
+		response string
+		want     int
+		wantOK   bool
+	}{
+		"flat":              {`{"hits":[` + hit + `]}`, 1, true},
+		"Graph":             {`{"results":[{"hitsContainers":[{"hits":[` + hit + `]},{"hits":[` + hit + `]}]}]}`, 2, true},
+		"Graph, no hits":    {`{"results":[{"hitsContainers":[{"total":0,"moreResultsAvailable":false}]}]}`, 0, true},
+		"Graph, no results": {`{"results":[]}`, 0, true},
+		"flat, no hits":     {`{"hits":[]}`, 0, true},
+		"something else":    {`{"message":"ok"}`, 0, false},
+		"other results":     {`{"results":[{"title":"x"}]}`, 0, false},
+	} {
+		var data map[string]any
+		if err := json.Unmarshal([]byte(tt.response), &data); err != nil {
+			t.Fatal(err)
+		}
+		messages, ok := searchHits(data)
+		if len(messages) != tt.want || ok != tt.wantOK {
+			t.Errorf("%s: %v, %v; want %d messages, %v", name, messages, ok, tt.want, tt.wantOK)
+		}
+		if len(messages) > 0 && (messages[0]["id"] != "m1" || messages[0]["summary"] != "match") {
+			t.Errorf("%s: message = %v, want the resource with its summary", name, messages[0])
+		}
+	}
+}
+
+func TestSearchCmd_NoResultsPrintsEmptyList(t *testing.T) {
+	ctx, buf, cleanup := setupTestServer(t, map[string]string{
+		"SearchTeamMessagesQueryParameters": `{"results":[{"hitsContainers":[{"total":0}]}]}`,
+	})
+	defer cleanup()
+	if err := (&SearchCmd{Query: "nothing"}).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(strings.Fields(buf.String()), ""); got != `{"results":[]}` {
+		t.Errorf("output = %s, want an empty list", got)
+	}
+}
+
 func TestChatsListCmd_Run(t *testing.T) {
 	ctx, buf, cleanup := setupTestServer(t, map[string]string{
 		"ListChats": `{"chats":[{"id":"c1","chatType":"oneOnOne","topic":""},{"id":"c2","chatType":"group","topic":"Project X"}]}`,
@@ -616,11 +658,11 @@ func TestChannelsCreatePrivateCmd_UsesLiveSchemaToolAndArgs(t *testing.T) {
 	}, nil, calls)
 	defer cleanup()
 
-	cmd := &ChannelsCreatePrivateCmd{
+	cmd := &ChannelsCreatePrivateCmd{ChannelsCreateCmd{
 		TeamID:      "00000000-0000-0000-0000-000000000001",
 		DisplayName: "Private Project",
 		Description: "Restricted collaboration space",
-	}
+	}}
 	if err := cmd.Run(ctx); err != nil {
 		t.Fatalf("Run() error: %v", err)
 	}

@@ -12,7 +12,6 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
-	"github.com/sozercan/a365cli/internal/config"
 )
 
 // interactiveCredential is the subset of azidentity user credentials used here.
@@ -24,10 +23,10 @@ type interactiveCredential interface {
 
 // Credential wraps the Azure Identity credential for agent365 auth.
 type Credential struct {
-	cred       interactiveCredential
-	scope      string
-	recordFile string
-	loginCmd   string
+	cred    interactiveCredential
+	profile Profile
+	// tenant is the tenant setting the credential signs in with.
+	tenant     string
 	persistent bool
 }
 
@@ -56,22 +55,6 @@ type CredentialOptions struct {
 	// RedirectPort fixes the local port of the browser flow's
 	// http://localhost redirect listener (0 picks a random free port).
 	RedirectPort int
-
-	// Scope is the token scope (default: the agent365 gateway scope).
-	Scope string
-	// RecordFile names the auth record under ~/.a365 (default: the agent365
-	// record). A separate client needs its own record.
-	RecordFile string
-	// LoginCommand is suggested when interactive sign-in is required.
-	LoginCommand string
-}
-
-// WorkIQOptions returns credential options for the Work IQ sign-in profile.
-func WorkIQOptions(opts CredentialOptions) CredentialOptions {
-	opts.Scope = config.WorkIQScope
-	opts.RecordFile = config.WorkIQAuthRecordFile
-	opts.LoginCommand = "a365 auth login --workiq"
-	return opts
 }
 
 // BrowserAvailable reports whether a browser launcher is likely available.
@@ -88,33 +71,19 @@ func BrowserAvailable() bool {
 	return false
 }
 
-// NewCredential creates a new InteractiveBrowserCredential with PKCE.
-// clientID and tenantID are optional; if empty, env vars / defaults are used.
-func NewCredential(clientID, tenantID string) (*Credential, error) {
-	return NewCredentialWithOptions(clientID, tenantID, CredentialOptions{
-		DisableAutomaticAuthentication: true,
-	})
-}
-
-// NewCredentialWithOptions creates a credential with explicit fallback policy.
-func NewCredentialWithOptions(clientID, tenantID string, credentialOpts CredentialOptions) (*Credential, error) {
-	if credentialOpts.RecordFile == "" {
-		credentialOpts.RecordFile = config.AuthRecordFile
-	}
-	if credentialOpts.Scope == "" {
-		credentialOpts.Scope = config.DefaultScope
-	}
-	if credentialOpts.LoginCommand == "" {
-		credentialOpts.LoginCommand = "a365 auth login"
+// NewCredential creates a credential for the profile, selecting the account of
+// its saved login if there is one. An empty tenantID signs in to any tenant.
+func (p Profile) NewCredential(tenantID string, credentialOpts CredentialOptions) (*Credential, error) {
+	var record *azidentity.AuthenticationRecord
+	login, err := p.Login()
+	switch {
+	case err == nil:
+		record = &login.AuthenticationRecord
+	case !errors.Is(err, ErrNotSignedIn):
+		return nil, err
 	}
 
-	// Load the cached account selection used for silent token acquisition.
-	record, err := LoadAuthRecordFile(credentialOpts.RecordFile)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("load auth record: %w", err)
-	}
-
-	opts := credentialOptions(clientID, tenantID, record, credentialOpts.DisableAutomaticAuthentication)
+	opts := credentialOptions(p.ClientID, tenantID, record, credentialOpts.DisableAutomaticAuthentication)
 	if credentialOpts.RedirectPort > 0 {
 		opts.RedirectURL = fmt.Sprintf("http://localhost:%d", credentialOpts.RedirectPort)
 	}
@@ -142,9 +111,8 @@ func NewCredentialWithOptions(clientID, tenantID string, credentialOpts Credenti
 
 	return &Credential{
 		cred:       cred,
-		scope:      credentialOpts.Scope,
-		recordFile: credentialOpts.RecordFile,
-		loginCmd:   credentialOpts.LoginCommand,
+		profile:    p,
+		tenant:     tenantID,
 		persistent: persistent,
 	}, nil
 }
@@ -201,12 +169,12 @@ func deviceCodeOptions(src *azidentity.InteractiveBrowserCredentialOptions, prom
 func (c *Credential) TokenProvider() func(ctx context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		token, err := c.cred.GetToken(ctx, policy.TokenRequestOptions{
-			Scopes: []string{c.scope},
+			Scopes: []string{c.profile.Scope},
 		})
 		if err != nil {
 			var required *azidentity.AuthenticationRequiredError
 			if errors.As(err, &required) {
-				return "", fmt.Errorf("authentication required — run '%s' first: %w", c.loginCmd, err)
+				return "", fmt.Errorf("authentication required — run '%s' first: %w", c.profile.LoginCommand, err)
 			}
 			return "", fmt.Errorf("get token: %w", err)
 		}
@@ -217,7 +185,7 @@ func (c *Credential) TokenProvider() func(ctx context.Context) (string, error) {
 // Authenticate performs the interactive login and caches the auth record.
 func (c *Credential) Authenticate(ctx context.Context) (azcore.AccessToken, error) {
 	opts := &policy.TokenRequestOptions{
-		Scopes: []string{c.scope},
+		Scopes: []string{c.profile.Scope},
 	}
 
 	record, err := c.cred.Authenticate(ctx, opts)
@@ -227,13 +195,13 @@ func (c *Credential) Authenticate(ctx context.Context) (azcore.AccessToken, erro
 
 	// A successful login must be durable enough for the next command to select
 	// the same account. Report persistence failures instead of claiming success.
-	if err := cacheAuthenticationRecord(c.recordFile, &record); err != nil {
-		return azcore.AccessToken{}, err
+	if err := c.profile.SaveLogin(c.login(record)); err != nil {
+		return azcore.AccessToken{}, fmt.Errorf("cache auth record: %w", err)
 	}
 
 	// Now get the actual access token
 	token, err := c.cred.GetToken(ctx, policy.TokenRequestOptions{
-		Scopes: []string{c.scope},
+		Scopes: []string{c.profile.Scope},
 	})
 	if err != nil {
 		return azcore.AccessToken{}, fmt.Errorf("get token after auth: %w", err)
@@ -242,9 +210,11 @@ func (c *Credential) Authenticate(ctx context.Context) (azcore.AccessToken, erro
 	return token, nil
 }
 
-func cacheAuthenticationRecord(name string, record *azidentity.AuthenticationRecord) error {
-	if err := SaveAuthRecordFile(name, record); err != nil {
-		return fmt.Errorf("cache auth record: %w", err)
+// login describes a completed sign-in for later commands.
+func (c *Credential) login(record azidentity.AuthenticationRecord) *Login {
+	cache := ""
+	if c.persistent {
+		cache = persistentTokenCacheName
 	}
-	return nil
+	return &Login{record, loginDetails{RequestedTenant: c.tenant, TokenCache: &cache}}
 }

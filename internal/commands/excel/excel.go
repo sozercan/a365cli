@@ -16,9 +16,7 @@ type ExcelCmd struct {
 	Reply   ExcelReplyCmd   `cmd:"" help:"Reply to a workbook comment"`
 }
 
-func excelEndpoint() string {
-	return config.Endpoint("excel")
-}
+var excelService = config.MustService("excel")
 
 func contentLineCount(content string) int {
 	if content == "" {
@@ -39,24 +37,19 @@ func (c *ExcelCreateCmd) Run(ctx *commands.Context) error {
 		"csvContent": c.CSVContent,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(excelEndpoint(), "CreateWorkbook",
-			fmt.Sprintf("create Excel workbook %q", c.FileName),
-			map[string]any{
-				"action":    "excel.create",
-				"fileName":  c.FileName,
-				"csvBytes":  len(c.CSVContent),
-				"lineCount": contentLineCount(c.CSVContent),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(excelEndpoint(), "CreateWorkbook", "create workbook", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Workbook created", data)
+	return ctx.Execute(commands.Operation{
+		Service: excelService,
+		Tool:    "CreateWorkbook",
+		Args:    args,
+		Action:  "excel.create",
+		Summary: fmt.Sprintf("create Excel workbook %q", c.FileName),
+		Preview: map[string]any{
+			"fileName":  c.FileName,
+			"csvBytes":  len(c.CSVContent),
+			"lineCount": contentLineCount(c.CSVContent),
+		},
+		Done: "Workbook created",
+	})
 }
 
 // ExcelGetCmd gets Excel workbook content.
@@ -65,7 +58,7 @@ type ExcelGetCmd struct {
 }
 
 func (c *ExcelGetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(excelEndpoint(), "GetDocumentContent", "get workbook content", map[string]any{
+	data, err := ctx.Read(excelService, "GetDocumentContent", "get workbook content", map[string]any{
 		"url": c.URL,
 	})
 	if err != nil {
@@ -90,26 +83,21 @@ func (c *ExcelCommentCmd) Run(ctx *commands.Context) error {
 		"content":     c.Text,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(excelEndpoint(), "CreateComment",
-			fmt.Sprintf("add comment to workbook %s at cell %s", c.DocumentID, c.CellAddress),
-			map[string]any{
-				"action":       "excel.comment",
-				"driveId":      c.DriveID,
-				"documentId":   c.DocumentID,
-				"cellAddress":  c.CellAddress,
-				"contentBytes": len(c.Text),
-				"lineCount":    contentLineCount(c.Text),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(excelEndpoint(), "CreateComment", "add comment", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Comment added", data)
+	return ctx.Execute(commands.Operation{
+		Service: excelService,
+		Tool:    "CreateComment",
+		Args:    args,
+		Action:  "excel.comment",
+		Summary: fmt.Sprintf("add comment to workbook %s at cell %s", c.DocumentID, c.CellAddress),
+		Preview: map[string]any{
+			"driveId":      c.DriveID,
+			"documentId":   c.DocumentID,
+			"cellAddress":  c.CellAddress,
+			"contentBytes": len(c.Text),
+			"lineCount":    contentLineCount(c.Text),
+		},
+		Done: "Comment added",
+	})
 }
 
 // ExcelReplyCmd replies to a comment on an Excel workbook.
@@ -128,24 +116,19 @@ func (c *ExcelReplyCmd) Run(ctx *commands.Context) error {
 		"newComment": c.Text,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(excelEndpoint(), "ReplyToComment",
-			fmt.Sprintf("reply to comment %s on workbook %s", c.CommentID, c.DocumentID),
-			map[string]any{
-				"action":       "excel.reply",
-				"commentId":    c.CommentID,
-				"driveId":      c.DriveID,
-				"documentId":   c.DocumentID,
-				"contentBytes": len(c.Text),
-				"lineCount":    contentLineCount(c.Text),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(excelEndpoint(), "ReplyToComment", "reply to comment", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Reply added", data)
+	return ctx.Execute(commands.Operation{
+		Service: excelService,
+		Tool:    "ReplyToComment",
+		Args:    args,
+		Action:  "excel.reply",
+		Summary: fmt.Sprintf("reply to comment %s on workbook %s", c.CommentID, c.DocumentID),
+		Preview: map[string]any{
+			"commentId":    c.CommentID,
+			"driveId":      c.DriveID,
+			"documentId":   c.DocumentID,
+			"contentBytes": len(c.Text),
+			"lineCount":    contentLineCount(c.Text),
+		},
+		Done: "Reply added",
+	})
 }

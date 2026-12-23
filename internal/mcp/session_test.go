@@ -48,7 +48,7 @@ func TestLoadSession_Expired(t *testing.T) {
 	endpoint := "https://example.com/mcp/server1/"
 
 	// Write an expired session directly.
-	sessions := map[string]sessionEntry{
+	sessions := map[string]endpointCache{
 		endpoint: {
 			SessionID: "old-session",
 			ExpiresAt: time.Now().Add(-time.Hour),
@@ -144,8 +144,8 @@ func TestClearSession_OnlyRemovesTargetEndpoint(t *testing.T) {
 	if _, ok := LoadSession(endpoint2); !ok {
 		t.Fatal("expected endpoint2 session to remain")
 	}
-	if tools := LoadTools(endpoint1); tools != nil {
-		t.Fatal("expected endpoint1 tools to be cleared")
+	if tools := LoadTools(endpoint1); len(tools) != 1 {
+		t.Fatal("expected endpoint1 tools to outlive its session")
 	}
 	if tools := LoadTools(endpoint2); len(tools) != 1 || tools[0].Name != "Tool2" {
 		t.Fatalf("expected endpoint2 tools to remain, got %+v", tools)
@@ -183,9 +183,6 @@ func TestSaveAndLoadTools(t *testing.T) {
 		t.Fatal("expected no cached tools initially")
 	}
 
-	// Save a session first (tools are stored within a session entry).
-	SaveSession(endpoint, "sess-123")
-
 	// Save tools for that endpoint.
 	toolList := []ToolInfo{
 		{Name: "ListChats", Description: "List chats"},
@@ -200,6 +197,8 @@ func TestSaveAndLoadTools(t *testing.T) {
 	SaveTools(endpoint, toolList)
 
 	// Load tools back.
+	// A new session does not change what tools the server has.
+	SaveSession(endpoint, "sess-123")
 	loaded := LoadTools(endpoint)
 	if len(loaded) != 2 {
 		t.Fatalf("expected 2 tools, got %d", len(loaded))
@@ -212,17 +211,16 @@ func TestSaveAndLoadTools(t *testing.T) {
 	}
 }
 
-func TestLoadTools_ExpiredSession(t *testing.T) {
+func TestLoadTools_Expired(t *testing.T) {
 	home := withTempHome(t)
 
 	endpoint := "https://example.com/mcp/server1/"
 
-	// Write an expired session with tools directly.
-	sessions := map[string]sessionEntry{
+	// Write an expired catalog directly.
+	sessions := map[string]endpointCache{
 		endpoint: {
-			SessionID: "old-session",
-			ExpiresAt: time.Now().Add(-time.Hour),
-			Tools:     []ToolInfo{{Name: "StaleTool"}},
+			Tools:          []ToolInfo{{Name: "StaleTool"}},
+			ToolsExpiresAt: time.Now().Add(-time.Hour),
 		},
 	}
 	dir := filepath.Join(home, sessionDir)
@@ -234,21 +232,21 @@ func TestLoadTools_ExpiredSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Should not return tools from an expired session.
 	if tools := LoadTools(endpoint); tools != nil {
-		t.Fatal("expected nil tools from expired session")
+		t.Fatal("expected nil tools from an expired catalog")
 	}
 }
 
+// A server need not issue a session ID; its catalog is cached all the same.
 func TestSaveTools_NoSession(t *testing.T) {
 	withTempHome(t)
-
-	// SaveTools without a session should be a no-op (no panic).
-	SaveTools("https://example.com/mcp/server1/", []ToolInfo{{Name: "Tool1"}})
-
-	// Should still not have tools since there was no session.
-	if tools := LoadTools("https://example.com/mcp/server1/"); tools != nil {
-		t.Fatal("expected nil tools when no session exists")
+	endpoint := "https://example.com/mcp/server1/"
+	SaveTools(endpoint, []ToolInfo{{Name: "Tool1"}})
+	if tools := LoadTools(endpoint); len(tools) != 1 {
+		t.Fatalf("tools = %v, want the cached catalog", tools)
+	}
+	if id, ok := LoadSession(endpoint); ok {
+		t.Fatalf("LoadSession = %q, want none", id)
 	}
 }
 

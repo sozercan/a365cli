@@ -3,9 +3,11 @@ package commands
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/sozercan/a365cli/internal/auth"
 	"github.com/sozercan/a365cli/internal/config"
@@ -15,7 +17,11 @@ import (
 
 // Context is the shared context passed to all command handlers.
 type Context struct {
-	Ctx           context.Context
+	Ctx context.Context
+	// Gateway addresses the agent365 gateway.
+	Gateway config.Gateway
+	// TokenProvider supplies gateway tokens. It is built on first use when nil,
+	// so commands that need no gateway token need no sign-in.
 	TokenProvider mcp.TokenProvider
 	// WorkIQTokenProvider supplies tokens for the Work IQ endpoint, which has
 	// its own client and consent. It is built on first use when nil.
@@ -23,77 +29,87 @@ type Context struct {
 	Output              *output.Formatter
 	Verbose             bool
 	ClientID            string
-	TenantID            string
-	UserUPN             string // Signed-in user's UPN (email), from cached auth record
+	TenantID            string // sign-in tenant: a GUID, a domain, or an alias
 
 	// Safety flags
 	Force   bool // Skip confirmation prompts
 	NoInput bool // Never prompt; fail instead (CI mode)
 	DryRun  bool // Preview write operations without executing
+
+	signIn sync.Mutex // guards building the token providers
 }
 
-// NewMCPClient creates an MCP client for the given endpoint, wired with auth and verbose settings.
-func (c *Context) NewMCPClient(endpoint string) *mcp.Client {
-	provider := c.TokenProvider
-	if config.IsWorkIQEndpoint(endpoint) {
-		provider = c.workIQTokens
+// Connect opens an MCP session with a service.
+func (c *Context) Connect(service config.Service) (*mcp.Client, error) {
+	client, err := c.newClient(service)
+	if err != nil {
+		return nil, err
 	}
-	client := mcp.NewClient(endpoint, provider)
+	if err := client.Initialize(c.Ctx); err != nil {
+		return nil, fmt.Errorf("initialize: %w", err)
+	}
+	return client, nil
+}
+
+// newClient creates an MCP client for a service with the sign-in, endpoint, and
+// timeout the service calls for. It sends nothing.
+func (c *Context) newClient(service config.Service) (*mcp.Client, error) {
+	tokens, err := c.tokens(service)
+	if err != nil {
+		return nil, err
+	}
+	endpoint, err := service.Endpoint(c.Gateway)
+	if err != nil {
+		return nil, err
+	}
+	client := mcp.NewClient(endpoint, tokens, service.ResponseHeaderTimeout())
 	if c.Verbose {
 		client.SetVerbose(func(format string, args ...any) {
 			fmt.Fprintf(os.Stderr, format+"\n", args...)
 		})
 	}
-	return client
+	return client, nil
 }
 
-// CallToolData initializes the MCP server, invokes one tool, and extracts the
-// domain data from the MCP response. It centralizes the standard command
-// execution path so handlers only describe the tool name, arguments, and
-// rendering behavior.
-func (c *Context) CallToolData(endpoint, toolName, action string, args map[string]any) (map[string]any, error) {
-	client := c.NewMCPClient(endpoint)
-	if err := client.Initialize(c.Ctx); err != nil {
-		return nil, fmt.Errorf("initialize: %w", err)
+// tokens returns the token provider for a service's sign-in.
+func (c *Context) tokens(service config.Service) (mcp.TokenProvider, error) {
+	if service.SignIn == config.WorkIQSignIn {
+		c.signIn.Lock()
+		defer c.signIn.Unlock()
+		if c.WorkIQTokenProvider == nil {
+			provider, err := c.newWorkIQTokenProvider()
+			if err != nil {
+				return nil, err
+			}
+			c.WorkIQTokenProvider = provider
+		}
+		return c.WorkIQTokenProvider, nil
 	}
-
-	if action == "" {
-		action = toolName
+	if err := c.EnsureAuth(); err != nil {
+		return nil, err
 	}
-
-	resp, err := client.CallTool(c.Ctx, toolName, args)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", action, err)
-	}
-
-	// Servers report tool execution failures inside a successful JSON-RPC
-	// result (isError or an "Error executing tool: ..." text payload). Surface
-	// them as errors so the command exits non-zero instead of printing them.
-	if toolErr := mcp.ToolCallError(toolName, resp); toolErr != nil {
-		return nil, fmt.Errorf("%s: %w", action, toolErr)
-	}
-
-	return output.ExtractContent(resp)
+	return c.TokenProvider, nil
 }
 
-// EnsureAuth checks that the user is authenticated and sets up the token provider.
-// If no cached auth record exists (e.g., after logout), it performs a full
-// interactive login to re-establish credentials.
+// EnsureAuth sets up the gateway token provider from the saved login. It fails
+// when there is none; signing in is always an explicit 'a365 auth login'.
 func (c *Context) EnsureAuth() error {
+	c.signIn.Lock()
+	defer c.signIn.Unlock()
 	if c.TokenProvider != nil {
 		return nil
 	}
 
-	if !auth.HasCachedAuth() {
-		return fmt.Errorf("authentication required — run 'a365 auth login' first")
+	profile := auth.GatewayProfile(c.ClientID)
+	if _, err := profile.Login(); errors.Is(err, auth.ErrNotSignedIn) {
+		return errSignInRequired
+	} else if err != nil {
+		return err
 	}
 
-	cred, err := auth.NewCredentialWithOptions(c.ClientID, c.TenantID, auth.CredentialOptions{
-		DisableAutomaticAuthentication:           true,
-		AllowAutomaticAuthenticationWithoutCache: c.CanPrompt() && !c.NoInput,
-	})
+	cred, err := profile.NewCredential(c.TenantID, c.silentCredentialOptions())
 	if err != nil {
-		return fmt.Errorf("authentication required — run 'a365 auth login' first: %w", err)
+		return fmt.Errorf("%w: %w", errSignInRequired, err)
 	}
 
 	// Without a durable cache, every process must sign in interactively; with
@@ -103,20 +119,18 @@ func (c *Context) EnsureAuth() error {
 	}
 
 	c.TokenProvider = cred.TokenProvider()
-	c.UserUPN = auth.GetCachedUsername()
 	return nil
 }
 
-// workIQTokens returns a Work IQ token, choosing its source on first use.
-func (c *Context) workIQTokens(ctx context.Context) (string, error) {
-	if c.WorkIQTokenProvider == nil {
-		provider, err := c.newWorkIQTokenProvider()
-		if err != nil {
-			return "", err
-		}
-		c.WorkIQTokenProvider = provider
+var errSignInRequired = errors.New("authentication required — run 'a365 auth login' first")
+
+// silentCredentialOptions are for commands other than login: they use saved
+// tokens, and open a browser only when this build cannot save any.
+func (c *Context) silentCredentialOptions() auth.CredentialOptions {
+	return auth.CredentialOptions{
+		DisableAutomaticAuthentication:           true,
+		AllowAutomaticAuthenticationWithoutCache: c.CanPrompt(),
 	}
-	return c.WorkIQTokenProvider(ctx)
 }
 
 // workIQSource is one way to obtain a Work IQ token.
@@ -131,44 +145,33 @@ type workIQSource struct {
 // Microsoft's Work IQ CLI app, is the fallback for tenants that consented only
 // that app. An explicit A365_WORKIQ_CLIENT_ID pins the client instead.
 func (c *Context) newWorkIQTokenProvider() (mcp.TokenProvider, error) {
-	base := auth.CredentialOptions{
-		DisableAutomaticAuthentication:           true,
-		AllowAutomaticAuthenticationWithoutCache: c.CanPrompt() && !c.NoInput,
-	}
 	var sources []workIQSource
-	add := func(clientID string, opts auth.CredentialOptions) {
-		cred, err := auth.NewCredentialWithOptions(clientID, c.TenantID, opts)
-		if err != nil {
-			sources = append(sources, workIQSource{clientID, func(context.Context) (string, error) { return "", err }})
+	// add uses a profile if it has a saved login. A login that cannot be used
+	// is still a source, so that its error is reported if no other one works.
+	add := func(profile auth.Profile) {
+		if _, err := profile.Login(); errors.Is(err, auth.ErrNotSignedIn) {
 			return
 		}
-		sources = append(sources, workIQSource{clientID, cred.TokenProvider()})
+		cred, err := profile.NewCredential(c.TenantID, c.silentCredentialOptions())
+		if err != nil {
+			sources = append(sources, workIQSource{profile.ClientID, func(context.Context) (string, error) { return "", err }})
+			return
+		}
+		sources = append(sources, workIQSource{profile.ClientID, cred.TokenProvider()})
 	}
 
-	hasDedicated := auth.HasCachedAuthFile(config.WorkIQAuthRecordFile)
-	if pinned := config.WorkIQClientIDOverride(); pinned != "" {
-		if !hasDedicated {
-			return nil, fmt.Errorf("A365_WORKIQ_CLIENT_ID is set: sign in with 'a365 auth login --workiq'")
-		}
-		add(pinned, auth.WorkIQOptions(base))
-	} else {
-		if auth.HasCachedAuth() {
-			clientID := c.ClientID
-			if clientID == "" {
-				clientID = config.DefaultClientID
-			}
-			opts := base
-			opts.Scope = config.WorkIQScope
-			add(clientID, opts)
-		}
-		if hasDedicated {
-			add(config.DefaultWorkIQClientID, auth.WorkIQOptions(base))
-		}
-		if len(sources) == 0 {
-			return nil, fmt.Errorf("authentication required — run 'a365 auth login' first")
-		}
+	if config.WorkIQClientIDOverride() == "" {
+		add(auth.GatewayProfile(c.ClientID).WithScope(config.WorkIQScope))
 	}
-	return chainWorkIQSources(sources), nil
+	add(auth.WorkIQProfile())
+	switch {
+	case len(sources) > 0:
+		return chainWorkIQSources(sources), nil
+	case config.WorkIQClientIDOverride() != "":
+		return nil, errors.New("A365_WORKIQ_CLIENT_ID is set: sign in with 'a365 auth login --workiq'")
+	default:
+		return nil, errSignInRequired
+	}
 }
 
 // chainWorkIQSources tries each source in order and sticks with the first one
@@ -227,41 +230,4 @@ func isTerminal() bool {
 		return false
 	}
 	return fi.Mode()&os.ModeCharDevice != 0
-}
-
-// ValidateDryRun connects to the MCP server, fetches tool schemas (cached),
-// validates the given args against the tool's published schema, and prints
-// the dry-run output with validation results.
-// displayData is shown in the dry-run output; mcpArgs are validated against
-// the schema and should be the exact map used for execution.
-// If the server is unreachable or schemas cannot be fetched, the dry-run
-// output degrades gracefully with a "validation skipped" warning.
-func (c *Context) ValidateDryRun(endpoint, toolName, action string, displayData, mcpArgs map[string]any) error {
-	var vr *mcp.ValidationResult
-
-	client := c.NewMCPClient(endpoint)
-	if err := client.Initialize(c.Ctx); err == nil {
-		if tools, err := client.ListToolsCached(c.Ctx); err == nil {
-			vr = validateDryRunArgs(tools, toolName, mcpArgs)
-		}
-	}
-
-	return c.Output.PrintDryRunValidated(action, displayData, vr)
-}
-
-// Compile only the requested tool's schema. An empty registry still reports
-// an unknown tool, while an unparseable selected schema skips validation.
-func validateDryRunArgs(tools []mcp.ToolInfo, toolName string, args map[string]any) *mcp.ValidationResult {
-	var selected []mcp.ToolInfo
-	for _, tool := range tools {
-		if tool.Name == toolName {
-			selected = append(selected, tool)
-		}
-	}
-	reg, err := mcp.NewSchemaRegistry(selected)
-	if err != nil {
-		return nil
-	}
-	result := reg.Validate(toolName, args)
-	return &result
 }

@@ -9,9 +9,7 @@ import (
 
 // spRemoteEndpoint serves list operations the SharePoint Lists server lacks:
 // reading one item, deleting a list, and sharing a list.
-func spRemoteEndpoint() string {
-	return config.Endpoint("sp-remote")
-}
+var spRemoteService = config.MustService("sp-remote")
 
 // SPLGetItemCmd gets a single list item.
 type SPLGetItemCmd struct {
@@ -21,7 +19,7 @@ type SPLGetItemCmd struct {
 }
 
 func (c *SPLGetItemCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(spRemoteEndpoint(), "getListItem", "get item", map[string]any{
+	data, err := ctx.Read(spRemoteService, "getListItem", "get item", map[string]any{
 		"siteId": c.SiteID,
 		"listId": c.ListID,
 		"itemId": c.ItemID,
@@ -34,9 +32,9 @@ func (c *SPLGetItemCmd) Run(ctx *commands.Context) error {
 
 // SPLDeleteListCmd deletes a list.
 type SPLDeleteListCmd struct {
-	SiteID string `arg:"" help:"Site ID"`
-	ListID string `arg:"" help:"List ID"`
-	ETag   string `name:"etag" help:"Only delete if the list still has this ETag" optional:""`
+	SiteID string            `arg:"" help:"Site ID"`
+	ListID string            `arg:"" help:"List ID"`
+	ETag   commands.NonEmpty `name:"etag" help:"Only delete if the list still has this ETag" optional:""`
 }
 
 func (c *SPLDeleteListCmd) Run(ctx *commands.Context) error {
@@ -44,39 +42,31 @@ func (c *SPLDeleteListCmd) Run(ctx *commands.Context) error {
 		"siteId": c.SiteID,
 		"listId": c.ListID,
 	}
-	if c.ETag != "" {
-		args["etag"] = c.ETag
-	}
-	action := fmt.Sprintf("delete list %s (site %s)", c.ListID, c.SiteID)
+	commands.SetNonEmpty(args, "etag", c.ETag)
+	action := fmt.Sprintf("delete list %s (site %s)%s", c.ListID, c.SiteID, commands.IfUnchanged(c.ETag))
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(spRemoteEndpoint(), "deleteList", action,
-			map[string]any{
-				"action": "sp-lists.delete-list",
-				"siteId": c.SiteID,
-				"listId": c.ListID,
-			},
-			args,
-		)
-	}
-	if err := ctx.Confirm(action); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(spRemoteEndpoint(), "deleteList", "delete list", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("List deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: spRemoteService,
+		Tool:    "deleteList",
+		Args:    args,
+		Action:  "sp-lists.delete-list",
+		Summary: action,
+		Preview: map[string]any{
+			"siteId": c.SiteID,
+			"listId": c.ListID,
+			"etag":   string(c.ETag),
+		},
+		Done: "List deleted",
+	})
 }
 
 // SPLShareListCmd invites people to a list.
 type SPLShareListCmd struct {
-	ListID   string   `arg:"" help:"List ID"`
-	To       []string `help:"Recipient email (repeatable)" required:""`
-	Role     string   `help:"read (view), contribute (edit items), or edit (edit lists and items)" enum:"read,contribute,edit" default:"read"`
-	SiteURL  string   `name:"site-url" help:"URL of the site containing the list (default: root site)" optional:""`
-	NoNotify bool     `help:"Grant access without sending an email" optional:""`
+	ListID   string            `arg:"" help:"List ID"`
+	To       []string          `help:"Recipient email (repeatable)" required:""`
+	Role     string            `help:"read (view), contribute (edit items), or edit (edit lists and items)" enum:"read,contribute,edit" default:"read"`
+	SiteURL  commands.NonEmpty `name:"site-url" help:"URL of the site containing the list (default: root site)" optional:""`
+	NoNotify bool              `help:"Grant access without sending an email" optional:""`
 }
 
 func (c *SPLShareListCmd) Run(ctx *commands.Context) error {
@@ -85,30 +75,27 @@ func (c *SPLShareListCmd) Run(ctx *commands.Context) error {
 		"recipientEmails": c.To,
 		"role":            c.Role,
 	}
-	if c.SiteURL != "" {
-		args["siteUrl"] = c.SiteURL
-	}
+	commands.SetNonEmpty(args, "siteUrl", c.SiteURL)
 	if c.NoNotify {
 		args["sendEmail"] = false
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(spRemoteEndpoint(), "sendInviteForList",
-			fmt.Sprintf("grant %s access on list %s to %d recipient(s)", c.Role, c.ListID, len(c.To)),
-			map[string]any{
-				"action":     "sp-lists.share-list",
-				"listId":     c.ListID,
-				"recipients": len(c.To),
-				"role":       c.Role,
-				"notify":     !c.NoNotify,
-			},
-			args,
-		)
+	site := string(c.SiteURL)
+	if site == "" {
+		site = "the root site"
 	}
-
-	data, err := ctx.CallToolData(spRemoteEndpoint(), "sendInviteForList", "share list", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("List shared", data)
+	return ctx.Execute(commands.Operation{
+		Service: spRemoteService,
+		Tool:    "sendInviteForList",
+		Args:    args,
+		Action:  "sp-lists.share-list",
+		Summary: fmt.Sprintf("grant %s access on list %s in %s to %d recipient(s)", c.Role, c.ListID, site, len(c.To)),
+		Preview: map[string]any{
+			"listId":     c.ListID,
+			"recipients": len(c.To),
+			"role":       c.Role,
+			"notify":     !c.NoNotify,
+		},
+		Done: "List shared",
+	})
 }

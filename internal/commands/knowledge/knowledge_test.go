@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ func TestKnowledgeConfigureCmd_DryRunValidatesActualArgs(t *testing.T) {
 		SourceType:  "sharepoint",
 		DisplayName: "Internal Engineering Docs",
 		Description: "Confidential engineering documentation source",
+		Config:      `{"siteUrl":"https://contoso.sharepoint.com/sites/confidential"}`,
 	}
 	if err := cmd.Run(ctx); err != nil {
 		t.Fatalf("Run() error: %v", err)
@@ -25,6 +27,9 @@ func TestKnowledgeConfigureCmd_DryRunValidatesActualArgs(t *testing.T) {
 
 	result := decodeDryRunResult(t, buf.Bytes())
 	assertDryRunValid(t, result)
+	if fmt.Sprint(result["configKeys"]) != "[siteUrl]" || strings.Contains(buf.String(), "sites/confidential") {
+		t.Errorf("preview = %v, want the names of the settings without their values", result)
+	}
 	if result["display_name_len"] != float64(len(cmd.DisplayName)) {
 		t.Errorf("expected display_name_len=%d, got %v", len(cmd.DisplayName), result["display_name_len"])
 	}

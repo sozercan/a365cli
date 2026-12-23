@@ -1,7 +1,9 @@
 package output
 
 import (
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestStripHTML(t *testing.T) {
@@ -336,6 +338,36 @@ func TestCalendarColumns_Extract_FallbackStartDateTime(t *testing.T) {
 	}
 }
 
+// Graph gives an event's time and its zone apart; the time alone is ambiguous.
+func TestCalendarColumns_StartUsesEventTimeZone(t *testing.T) {
+	local := time.Local
+	time.Local = time.FixedZone("test", -5*60*60)
+	t.Cleanup(func() { time.Local = local })
+
+	for name, tt := range map[string]struct{ dateTime, timeZone, want string }{
+		"UTC":            {"2026-01-15T14:00:00.0000000", "UTC", "2026-01-15 09:00"},
+		"IANA zone":      {"2026-01-15T09:00:00.0000000", "America/Los_Angeles", "2026-01-15 12:00"},
+		"offset in time": {"2026-01-15T14:00:00Z", "UTC", "2026-01-15 09:00"},
+		"Windows zone":   {"2026-01-15T09:00:00.0000000", "Pacific Standard Time", "2026-01-15 09:00 Pacific Standard Time"},
+		"unparseable":    {"soon", "UTC", "soon"},
+	} {
+		row := map[string]any{"start": map[string]any{"dateTime": tt.dateTime, "timeZone": tt.timeZone}}
+		if got := CalendarColumns[0].Extract(row); got != tt.want {
+			t.Errorf("%s: start = %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
+// update-member takes a membership ID, which is longer than a GUID.
+func TestMembersTableShowsWholeMembershipID(t *testing.T) {
+	id := "ZWUwZjVhZTItOGJjNi00YWU1LTg0NjYtN2RhZWViYmZhMDYyIyM3Mzc2MWYwNi0yYWM5"
+	var buf strings.Builder
+	RenderTable(&buf, MembersColumns, []map[string]any{{"id": id}})
+	if !strings.Contains(buf.String(), id) {
+		t.Errorf("table cut the membership ID:\n%s", buf.String())
+	}
+}
+
 func TestCalendarColumns_Extract_NoOrganizer(t *testing.T) {
 	row := map[string]any{
 		"subject": "Event",
@@ -419,10 +451,14 @@ func TestPlannerTaskColumns_Priority(t *testing.T) {
 		priority float64
 		expected string
 	}{
+		{"highest", 0, "urgent"},
 		{"urgent", 1, "urgent"},
+		{"important, top of range", 2, "important"},
 		{"important", 3, "important"},
 		{"medium", 5, "medium"},
+		{"medium, end of range", 7, "medium"},
 		{"low", 9, "low"},
+		{"outside the scale", 11, "11"},
 	}
 
 	for _, tt := range tests {

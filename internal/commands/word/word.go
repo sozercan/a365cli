@@ -15,9 +15,7 @@ type WordCmd struct {
 	Reply   WordReplyCmd   `cmd:"" help:"Reply to a document comment"`
 }
 
-func wordEndpoint() string {
-	return config.Endpoint("word")
-}
+var wordService = config.MustService("word")
 
 // WordCreateCmd creates a new Word document.
 type WordCreateCmd struct {
@@ -30,23 +28,19 @@ func (c *WordCreateCmd) Run(ctx *commands.Context) error {
 		"fileName":      c.FileName,
 		"contentInHtml": c.ContentInHTML,
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(wordEndpoint(), "CreateDocument",
-			fmt.Sprintf("create Word document %q", c.FileName),
-			map[string]any{
-				"action":        "word.create",
-				"fileName":      c.FileName,
-				"contentLength": len(c.ContentInHTML),
-			},
-			args,
-		)
-	}
 
-	data, err := ctx.CallToolData(wordEndpoint(), "CreateDocument", "create document", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Document created", data)
+	return ctx.Execute(commands.Operation{
+		Service: wordService,
+		Tool:    "CreateDocument",
+		Args:    args,
+		Action:  "word.create",
+		Summary: fmt.Sprintf("create Word document %q", c.FileName),
+		Preview: map[string]any{
+			"fileName":      c.FileName,
+			"contentLength": len(c.ContentInHTML),
+		},
+		Done: "Document created",
+	})
 }
 
 // WordGetCmd gets Word document content.
@@ -55,7 +49,7 @@ type WordGetCmd struct {
 }
 
 func (c *WordGetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(wordEndpoint(), "GetDocumentContent", "get document content", map[string]any{
+	data, err := ctx.Read(wordService, "GetDocumentContent", "get document content", map[string]any{
 		"url": c.URL,
 	})
 	if err != nil {
@@ -77,24 +71,20 @@ func (c *WordCommentCmd) Run(ctx *commands.Context) error {
 		"documentId": c.DocumentID,
 		"newComment": c.Text,
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(wordEndpoint(), "AddComment",
-			fmt.Sprintf("add comment to document %s", c.DocumentID),
-			map[string]any{
-				"action":        "word.comment",
-				"driveId":       c.DriveID,
-				"documentId":    c.DocumentID,
-				"commentLength": len(c.Text),
-			},
-			args,
-		)
-	}
 
-	data, err := ctx.CallToolData(wordEndpoint(), "AddComment", "add comment", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Comment added", data)
+	return ctx.Execute(commands.Operation{
+		Service: wordService,
+		Tool:    "AddComment",
+		Args:    args,
+		Action:  "word.comment",
+		Summary: fmt.Sprintf("add comment to document %s", c.DocumentID),
+		Preview: map[string]any{
+			"driveId":       c.DriveID,
+			"documentId":    c.DocumentID,
+			"commentLength": len(c.Text),
+		},
+		Done: "Comment added",
+	})
 }
 
 // WordReplyCmd replies to a comment on a Word document.
@@ -112,23 +102,19 @@ func (c *WordReplyCmd) Run(ctx *commands.Context) error {
 		"documentId": c.DocumentID,
 		"newComment": c.Text,
 	}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(wordEndpoint(), "ReplyToComment",
-			fmt.Sprintf("reply to comment %s on document %s", c.CommentID, c.DocumentID),
-			map[string]any{
-				"action":        "word.reply",
-				"commentId":     c.CommentID,
-				"driveId":       c.DriveID,
-				"documentId":    c.DocumentID,
-				"commentLength": len(c.Text),
-			},
-			args,
-		)
-	}
 
-	data, err := ctx.CallToolData(wordEndpoint(), "ReplyToComment", "reply to comment", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Reply added", data)
+	return ctx.Execute(commands.Operation{
+		Service: wordService,
+		Tool:    "ReplyToComment",
+		Args:    args,
+		Action:  "word.reply",
+		Summary: fmt.Sprintf("reply to comment %s on document %s", c.CommentID, c.DocumentID),
+		Preview: map[string]any{
+			"commentId":     c.CommentID,
+			"driveId":       c.DriveID,
+			"documentId":    c.DocumentID,
+			"commentLength": len(c.Text),
+		},
+		Done: "Reply added",
+	})
 }

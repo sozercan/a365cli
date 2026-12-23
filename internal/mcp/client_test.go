@@ -13,9 +13,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/sozercan/a365cli/internal/config"
 )
+
+const testTimeout = 10 * time.Second
 
 func TestParseSSE_ToolCall(t *testing.T) {
 	requestID := 2
@@ -200,7 +200,7 @@ func TestClient_Initialize(t *testing.T) {
 
 	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) {
 		return "test-token", nil
-	})
+	}, testTimeout)
 
 	err := client.Initialize(context.Background())
 	if err != nil {
@@ -229,7 +229,7 @@ func TestClient_CallTool(t *testing.T) {
 
 	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) {
 		return "test-token", nil
-	})
+	}, testTimeout)
 	client.sessionID = "session-abc"
 
 	resp, err := client.CallTool(context.Background(), "ListChats", nil)
@@ -259,7 +259,7 @@ func TestClient_ListTools(t *testing.T) {
 
 	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) {
 		return "token", nil
-	})
+	}, testTimeout)
 
 	resp, err := client.ListTools(context.Background())
 	if err != nil {
@@ -279,7 +279,7 @@ func TestClient_HTTPError(t *testing.T) {
 
 	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) {
 		return "bad-token", nil
-	})
+	}, testTimeout)
 
 	_, err := client.CallTool(context.Background(), "ListChats", nil)
 	if err == nil {
@@ -291,7 +291,7 @@ func TestClient_HTTPError(t *testing.T) {
 }
 
 func TestClient_CallToolWithoutTokenProvider(t *testing.T) {
-	client := NewClient("https://example.com/mcp/", nil)
+	client := NewClient("https://example.com/mcp/", nil, testTimeout)
 	_, err := client.CallTool(context.Background(), "ListChats", nil)
 	if err == nil {
 		t.Fatal("expected error when token provider is not configured")
@@ -315,7 +315,7 @@ func TestClient_JSONResponse(t *testing.T) {
 
 	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) {
 		return "token", nil
-	})
+	}, testTimeout)
 
 	resp, err := client.CallTool(context.Background(), "Test", nil)
 	if err != nil {
@@ -329,7 +329,7 @@ func TestClient_JSONResponse(t *testing.T) {
 func TestClient_TokenProviderError(t *testing.T) {
 	client := NewClient("http://localhost/", func(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("token expired")
-	})
+	}, testTimeout)
 
 	_, err := client.CallTool(context.Background(), "ListChats", nil)
 	if err == nil {
@@ -353,7 +353,7 @@ func TestClient_Verbose(t *testing.T) {
 	var logs []string
 	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) {
 		return "token", nil
-	})
+	}, testTimeout)
 	client.SetVerbose(func(format string, args ...any) {
 		logs = append(logs, fmt.Sprintf(format, args...))
 	})
@@ -390,7 +390,7 @@ func TestClient_RetryOn502(t *testing.T) {
 	var logs []string
 	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) {
 		return "token", nil
-	})
+	}, testTimeout)
 	client.retryBaseDelay = time.Millisecond // fast retries for tests
 	client.SetVerbose(func(format string, args ...any) {
 		logs = append(logs, fmt.Sprintf(format, args...))
@@ -431,7 +431,7 @@ func TestClient_RetryExhausted(t *testing.T) {
 
 	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) {
 		return "token", nil
-	})
+	}, testTimeout)
 	client.retryBaseDelay = time.Millisecond // fast retries for tests
 
 	_, err := client.CallTool(context.Background(), "Test", nil)
@@ -458,7 +458,7 @@ func TestClient_NoRetryOn400(t *testing.T) {
 
 	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) {
 		return "token", nil
-	})
+	}, testTimeout)
 	client.retryBaseDelay = time.Millisecond // fast retries for tests
 
 	_, err := client.CallTool(context.Background(), "Test", nil)
@@ -497,7 +497,7 @@ func TestClient_Initialize_UsesCachedSession(t *testing.T) {
 	tokenProvider := func(ctx context.Context) (string, error) { return "token", nil }
 
 	// First Initialize — should call the server.
-	c1 := NewClient(endpoint, tokenProvider)
+	c1 := NewClient(endpoint, tokenProvider, testTimeout)
 	if err := c1.Initialize(context.Background()); err != nil {
 		t.Fatalf("first Initialize failed: %v", err)
 	}
@@ -509,7 +509,7 @@ func TestClient_Initialize_UsesCachedSession(t *testing.T) {
 	}
 
 	// Second Initialize (new client, same endpoint) — should use cache.
-	c2 := NewClient(endpoint, tokenProvider)
+	c2 := NewClient(endpoint, tokenProvider, testTimeout)
 	if err := c2.Initialize(context.Background()); err != nil {
 		t.Fatalf("second Initialize failed: %v", err)
 	}
@@ -554,7 +554,7 @@ func TestClient_CallTool_RetriesOnSessionError(t *testing.T) {
 
 	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) {
 		return "token", nil
-	})
+	}, testTimeout)
 	client.retryBaseDelay = time.Millisecond
 	client.sessionID = "stale-session"
 
@@ -579,29 +579,34 @@ func TestIsSessionError(t *testing.T) {
 	}{
 		{
 			name:   "HTTP 401 error",
-			err:    fmt.Errorf("HTTP 401: unauthorized"),
+			err:    &HTTPStatusError{StatusCode: 401, Body: "unauthorized"},
 			expect: true,
 		},
 		{
 			name:   "HTTP 403 error",
-			err:    fmt.Errorf("HTTP 403: forbidden"),
+			err:    &HTTPStatusError{StatusCode: 403, Body: "forbidden"},
 			expect: true,
 		},
 		{
 			name:   "HTTP 404 session not found",
-			err:    fmt.Errorf(`HTTP 404: {"error":{"code":-32001,"message":"Session not found"}}`),
+			err:    &HTTPStatusError{StatusCode: 404, Body: `{"error":{"code":-32001,"message":"Session not found"}}`},
 			expect: true,
 		},
 		{
 			name:   "HTTP 400 missing session header",
-			err:    fmt.Errorf("HTTP 400: Bad Request: missing Mcp-Session-Id"),
+			err:    &HTTPStatusError{StatusCode: 400, Body: "Bad Request: missing Mcp-Session-Id"},
 			expect: true,
 		},
 		{
 			// A 503 may arrive after the tool ran; mentioning a session must
 			// not turn it into a resend.
 			name:   "HTTP 503 mentioning a session",
-			err:    fmt.Errorf("HTTP 503: upstream session unavailable"),
+			err:    &HTTPStatusError{StatusCode: 503, Body: "upstream session unavailable"},
+			expect: false,
+		},
+		{
+			name:   "text that only looks like an HTTP error",
+			err:    fmt.Errorf("HTTP 401: unauthorized"),
 			expect: false,
 		},
 		{
@@ -678,7 +683,7 @@ func TestClient_ListToolsCached(t *testing.T) {
 
 	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) {
 		return "token", nil
-	})
+	}, testTimeout)
 
 	if err := client.Initialize(context.Background()); err != nil {
 		t.Fatalf("Initialize failed: %v", err)
@@ -711,69 +716,23 @@ func TestClient_ListToolsCached(t *testing.T) {
 	}
 }
 
-func TestServiceNameFromEndpoint(t *testing.T) {
-	if got := serviceNameFromEndpoint(config.Endpoint("copilot")); got != "copilot" {
-		t.Fatalf("serviceNameFromEndpoint(copilot) = %q, want %q", got, "copilot")
-	}
-	if got := serviceNameFromEndpoint("https://example.com/custom/"); got != "" {
-		t.Fatalf("serviceNameFromEndpoint(custom) = %q, want empty", got)
-	}
-}
-
-func TestNewClient_ResponseHeaderTimeout(t *testing.T) {
-	t.Setenv("A365_MCP_RESPONSE_HEADER_TIMEOUT", "")
-	t.Setenv("A365_COPILOT_RESPONSE_HEADER_TIMEOUT", "")
-
-	generic := NewClient(config.Endpoint("teams"), nil)
-	if generic.responseHeaderTimeout != config.DefaultMCPResponseHeaderTimeout {
-		t.Fatalf("generic responseHeaderTimeout = %v, want %v", generic.responseHeaderTimeout, config.DefaultMCPResponseHeaderTimeout)
-	}
-	transport, ok := generic.httpClient.Transport.(*http.Transport)
-	if !ok {
-		t.Fatal("generic transport is not *http.Transport")
-	}
-	if transport.ResponseHeaderTimeout != config.DefaultMCPResponseHeaderTimeout {
-		t.Fatalf("generic transport ResponseHeaderTimeout = %v, want %v", transport.ResponseHeaderTimeout, config.DefaultMCPResponseHeaderTimeout)
-	}
-
-	copilot := NewClient(config.Endpoint("copilot"), nil)
-	if copilot.responseHeaderTimeout != config.DefaultCopilotResponseHeaderTimeout {
-		t.Fatalf("copilot responseHeaderTimeout = %v, want %v", copilot.responseHeaderTimeout, config.DefaultCopilotResponseHeaderTimeout)
-	}
-	transport, ok = copilot.httpClient.Transport.(*http.Transport)
-	if !ok {
-		t.Fatal("copilot transport is not *http.Transport")
-	}
-	if transport.ResponseHeaderTimeout != config.DefaultCopilotResponseHeaderTimeout {
-		t.Fatalf("copilot transport ResponseHeaderTimeout = %v, want %v", transport.ResponseHeaderTimeout, config.DefaultCopilotResponseHeaderTimeout)
-	}
-}
-
-func TestClient_CopilotUsesLongerResponseHeaderTimeout(t *testing.T) {
-	t.Setenv("A365_MCP_RESPONSE_HEADER_TIMEOUT", "20ms")
-	t.Setenv("A365_COPILOT_RESPONSE_HEADER_TIMEOUT", "500ms")
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestClient_ResponseHeaderTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(100 * time.Millisecond)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
 	}))
 	defer server.Close()
+	tokens := func(context.Context) (string, error) { return "token", nil }
+	request := JSONRPCRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"}
 
-	tokenProvider := func(ctx context.Context) (string, error) {
-		return "token", nil
+	impatient := NewClient(server.URL+"/", tokens, 20*time.Millisecond)
+	impatient.maxRetries = 0
+	if _, err := impatient.doRequest(context.Background(), request); err == nil {
+		t.Error("expected a short timeout to end the request")
 	}
-
-	generic := NewClient(server.URL+"/"+config.Servers["teams"]+"/", tokenProvider)
-	_, err := generic.doRequest(context.Background(), JSONRPCRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
-	if err == nil {
-		t.Fatal("expected generic MCP request to hit response-header timeout")
-	}
-
-	copilot := NewClient(server.URL+"/"+config.Servers["copilot"]+"/", tokenProvider)
-	_, err = copilot.doRequest(context.Background(), JSONRPCRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
-	if err != nil {
-		t.Fatalf("expected copilot request to succeed with longer timeout, got %v", err)
+	if _, err := NewClient(server.URL+"/", tokens, 5*time.Second).doRequest(context.Background(), request); err != nil {
+		t.Errorf("request within the timeout: %v", err)
 	}
 }
 
@@ -795,7 +754,7 @@ func TestClientRejectsAuthenticatedRedirect(t *testing.T) {
 
 	client := NewClient(redirect.URL, func(context.Context) (string, error) {
 		return "test-token", nil
-	})
+	}, testTimeout)
 	_, err := client.doRequest(context.Background(), JSONRPCRequest{
 		JSONRPC: "2.0",
 		ID:      1,
@@ -842,7 +801,7 @@ func TestClient_ToolCallNotReplayedAfterPossibleExecution(t *testing.T) {
 			callCount.Add(1)
 			w.WriteHeader(status)
 		}))
-		client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+		client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil }, testTimeout)
 		client.retryBaseDelay = time.Millisecond
 
 		if _, err := client.CallTool(context.Background(), "SendEmail", nil); err == nil {
@@ -865,7 +824,7 @@ func TestClient_ToolCallNotReplayedAfterPossibleExecution(t *testing.T) {
 		conn.Close() // request received, connection dropped before a response
 	}))
 	defer server.Close()
-	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil }, testTimeout)
 	client.retryBaseDelay = time.Millisecond
 	if _, err := client.CallTool(context.Background(), "SendEmail", nil); err == nil {
 		t.Fatal("expected error for dropped connection")
@@ -923,7 +882,7 @@ func TestClient_ListTools_RetriesOnSessionError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil }, testTimeout)
 	client.sessionID = "stale-session"
 
 	resp, err := client.ListTools(context.Background())
@@ -960,7 +919,7 @@ func TestClient_ListToolsFollowsNextCursor(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil }, testTimeout)
 	resp, err := client.ListTools(context.Background())
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
@@ -983,7 +942,7 @@ func TestClient_ListToolsStopsOnRepeatedCursor(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil }, testTimeout)
 	if _, err := client.ListTools(context.Background()); err == nil || !strings.Contains(err.Error(), "pagination") {
 		t.Fatalf("err = %v, want a pagination error", err)
 	}
@@ -1001,7 +960,7 @@ func TestClient_ToolCallNotResentOnSessionWorded503(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil })
+	client := NewClient(server.URL+"/", func(ctx context.Context) (string, error) { return "token", nil }, testTimeout)
 	client.retryBaseDelay = time.Millisecond
 	client.sessionID = "existing-session"
 	if _, err := client.CallTool(context.Background(), "SendEmail", nil); err == nil {

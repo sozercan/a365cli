@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sozercan/a365cli/internal/config"
 	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/output"
 )
@@ -40,41 +41,7 @@ func TestConfirm_NoInput(t *testing.T) {
 	}
 }
 
-func TestNewMCPClient(t *testing.T) {
-	tp := func(ctx context.Context) (string, error) {
-		return "test-token", nil
-	}
-	ctx := &Context{
-		Ctx:           context.Background(),
-		TokenProvider: mcp.TokenProvider(tp),
-		Output:        &output.Formatter{Format: output.FormatJSON},
-	}
-	client := ctx.NewMCPClient("https://example.com/mcp/")
-	if client == nil {
-		t.Fatal("NewMCPClient() returned nil")
-	}
-}
-
-func TestNewMCPClient_Verbose(t *testing.T) {
-	tp := func(ctx context.Context) (string, error) {
-		return "test-token", nil
-	}
-	ctx := &Context{
-		Ctx:           context.Background(),
-		TokenProvider: mcp.TokenProvider(tp),
-		Output:        &output.Formatter{Format: output.FormatJSON},
-		Verbose:       true,
-	}
-	client := ctx.NewMCPClient("https://example.com/mcp/")
-	if client == nil {
-		t.Fatal("NewMCPClient() returned nil")
-	}
-	// The client should have a verbose logger set.
-	// We can't directly inspect the private field, but we verify it
-	// doesn't panic or error when created with Verbose=true.
-}
-
-func TestCallToolData_Success(t *testing.T) {
+func TestRead_Success(t *testing.T) {
 	var gotTool string
 	var gotArgs map[string]any
 	server := setupMockMCPCallServer(t, func(w http.ResponseWriter, reqID int, params toolCallParams) {
@@ -91,13 +58,14 @@ func TestCallToolData_Success(t *testing.T) {
 
 	ctx := &Context{
 		Ctx:           context.Background(),
+		Gateway:       config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(ctx context.Context) (string, error) { return "test-token", nil },
 		Output:        &output.Formatter{Format: output.FormatJSON},
 	}
 
-	data, err := ctx.CallToolData(server.URL+"/", "SearchWeb", "search web", map[string]any{"query": "contoso"})
+	data, err := ctx.Read(config.MustService("websearch"), "SearchWeb", "search web", map[string]any{"query": "contoso"})
 	if err != nil {
-		t.Fatalf("CallToolData() error: %v", err)
+		t.Fatalf("Read() error: %v", err)
 	}
 	if gotTool != "SearchWeb" {
 		t.Fatalf("tool = %q, want SearchWeb", gotTool)
@@ -111,27 +79,28 @@ func TestCallToolData_Success(t *testing.T) {
 	}
 }
 
-func TestCallToolData_ToolCallErrorIncludesAction(t *testing.T) {
+func TestRead_ToolCallErrorIncludesAction(t *testing.T) {
 	server := setupMockMCPCallServer(t, func(w http.ResponseWriter, _ int, _ toolCallParams) {
 		http.Error(w, "upstream failed", http.StatusInternalServerError)
 	})
 
 	ctx := &Context{
 		Ctx:           context.Background(),
+		Gateway:       config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(ctx context.Context) (string, error) { return "test-token", nil },
 		Output:        &output.Formatter{Format: output.FormatJSON},
 	}
 
-	_, err := ctx.CallToolData(server.URL+"/", "SearchWeb", "search web", map[string]any{"query": "contoso"})
+	_, err := ctx.Read(config.MustService("websearch"), "SearchWeb", "search web", map[string]any{"query": "contoso"})
 	if err == nil {
-		t.Fatal("CallToolData() expected error")
+		t.Fatal("Read() expected error")
 	}
 	if got := err.Error(); !strings.Contains(got, "search web: HTTP 500") {
 		t.Fatalf("error = %q, want action and HTTP status", got)
 	}
 }
 
-func TestCallToolData_ToolFailureReturnsError(t *testing.T) {
+func TestRead_ToolFailureReturnsError(t *testing.T) {
 	tests := []struct {
 		name    string
 		result  map[string]any
@@ -167,13 +136,14 @@ func TestCallToolData_ToolFailureReturnsError(t *testing.T) {
 
 			ctx := &Context{
 				Ctx:           context.Background(),
+				Gateway:       config.Gateway{ServersURL: server.URL},
 				TokenProvider: func(ctx context.Context) (string, error) { return "test-token", nil },
 				Output:        &output.Formatter{Format: output.FormatJSON},
 			}
 
-			data, err := ctx.CallToolData(server.URL+"/", "ListTeams", "list teams", nil)
+			data, err := ctx.Read(config.MustService("teams"), "ListTeams", "list teams", nil)
 			if err == nil {
-				t.Fatalf("CallToolData() expected error, got data %v", data)
+				t.Fatalf("Read() expected error, got data %v", data)
 			}
 			if got := err.Error(); got != tt.wantErr {
 				t.Fatalf("error = %q, want %q", got, tt.wantErr)
@@ -234,7 +204,7 @@ func writeMCPSSE(t *testing.T, w http.ResponseWriter, reqID int, payload map[str
 }
 
 // setupMockMCPServer creates an httptest server that handles initialize and tools/list
-// for ValidateDryRun tests.
+// for dry-run tests.
 func setupMockMCPServer(t *testing.T, toolSchemas []mcp.ToolInfo) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -288,10 +258,22 @@ func mustJSON(v any) string {
 	return string(b)
 }
 
-func TestValidateDryRun_ValidArgs(t *testing.T) {
+func sendMessage(args map[string]any) Operation {
+	return Operation{
+		Service: config.MustService("teams"),
+		Tool:    "SendMessageToChat",
+		Args:    args,
+		Action:  "chats.send",
+		Summary: "send message",
+		Preview: map[string]any{"chatId": args["chatId"], "contentLength": 5},
+		Done:    "Message sent",
+	}
+}
+
+func TestExecuteDryRun_ValidArgs(t *testing.T) {
 	schemas := []mcp.ToolInfo{
 		{
-			Name: "SendMessage",
+			Name: "SendMessageToChat",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -307,15 +289,16 @@ func TestValidateDryRun_ValidArgs(t *testing.T) {
 	var buf bytes.Buffer
 	ctx := &Context{
 		Ctx:           context.Background(),
+		Gateway:       config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(ctx context.Context) (string, error) { return "test-token", nil },
 		Output:        &output.Formatter{Format: output.FormatJSON, Writer: &buf},
 		DryRun:        true,
 	}
 
 	args := map[string]any{"chatId": "abc", "content": "hello"}
-	err := ctx.ValidateDryRun(server.URL+"/", "SendMessage", "send message", args, args)
+	err := ctx.Execute(sendMessage(args))
 	if err != nil {
-		t.Fatalf("ValidateDryRun with valid args should not error: %v", err)
+		t.Fatalf("a dry run with valid args should not error: %v", err)
 	}
 
 	var parsed map[string]any
@@ -324,6 +307,12 @@ func TestValidateDryRun_ValidArgs(t *testing.T) {
 	}
 	if parsed["dry_run"] != true {
 		t.Error("expected dry_run=true")
+	}
+	if parsed["action"] != "chats.send" || parsed["tool"] != "SendMessageToChat" || fmt.Sprint(parsed["argKeys"]) != "[chatId content]" {
+		t.Errorf("preview = %v, want the call that would be made", parsed)
+	}
+	if strings.Contains(buf.String(), "hello") {
+		t.Error("message content leaked into the preview")
 	}
 	val, ok := parsed["validation"].(map[string]any)
 	if !ok {
@@ -334,13 +323,13 @@ func TestValidateDryRun_ValidArgs(t *testing.T) {
 	}
 }
 
-func TestValidateDryRun_InvalidArgs(t *testing.T) {
+func TestExecuteDryRun_InvalidArgs(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	schemas := []mcp.ToolInfo{
 		// An unrelated invalid schema must not cause validation to be skipped.
 		{Name: "Unrelated", InputSchema: map[string]any{"type": "invalid"}},
 		{
-			Name: "SendMessage",
+			Name: "SendMessageToChat",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -356,15 +345,16 @@ func TestValidateDryRun_InvalidArgs(t *testing.T) {
 	var buf bytes.Buffer
 	ctx := &Context{
 		Ctx:           context.Background(),
+		Gateway:       config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(ctx context.Context) (string, error) { return "test-token", nil },
 		Output:        &output.Formatter{Format: output.FormatJSON, Writer: &buf},
 		DryRun:        true,
 	}
 
 	args := map[string]any{"chatId": "abc"} // missing required "content"
-	err := ctx.ValidateDryRun(server.URL+"/", "SendMessage", "send message", args, args)
+	err := ctx.Execute(sendMessage(args))
 	if err == nil {
-		t.Fatal("ValidateDryRun with invalid args should return error")
+		t.Fatal("a dry run with invalid args should return error")
 	}
 
 	var parsed map[string]any
@@ -380,20 +370,20 @@ func TestValidateDryRun_InvalidArgs(t *testing.T) {
 	}
 }
 
-func TestValidateDryRun_ServerUnreachable(t *testing.T) {
+func TestExecuteDryRun_ServerUnreachable(t *testing.T) {
 	var buf bytes.Buffer
 	ctx := &Context{
 		Ctx:           context.Background(),
+		Gateway:       config.Gateway{ServersURL: "http://127.0.0.1:1"},
 		TokenProvider: func(ctx context.Context) (string, error) { return "test-token", nil },
 		Output:        &output.Formatter{Format: output.FormatHuman, Writer: &buf},
 		DryRun:        true,
 	}
 
-	// Use a URL that won't connect.
 	args := map[string]any{"chatId": "abc"}
-	err := ctx.ValidateDryRun("http://127.0.0.1:1/", "SendMessage", "send message", args, args)
+	err := ctx.Execute(sendMessage(args))
 	if err != nil {
-		t.Fatalf("ValidateDryRun should degrade gracefully, got error: %v", err)
+		t.Fatalf("a dry run should degrade gracefully, got error: %v", err)
 	}
 
 	out := buf.String()
@@ -405,8 +395,87 @@ func TestValidateDryRun_ServerUnreachable(t *testing.T) {
 	}
 }
 
-func BenchmarkValidateDryRunArgs(b *testing.B) {
-	snap, err := mcp.LoadSnapshot(snapshotPath)
+func TestExecuteDryRun_RequiresSignIn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := &Context{Ctx: context.Background(), Output: &output.Formatter{Writer: io.Discard}, DryRun: true}
+	if err := ctx.Execute(sendMessage(map[string]any{"chatId": "abc"})); !errors.Is(err, errSignInRequired) {
+		t.Fatalf("err = %v, want errSignInRequired", err)
+	}
+}
+
+// Read is only for tools that change nothing, so a change cannot skip the dry
+// run and confirmation by mistake.
+func TestReadRefusesChanges(t *testing.T) {
+	server := setupMockMCPCallServer(t, func(_ http.ResponseWriter, _ int, params toolCallParams) {
+		t.Errorf("tool %s was called", params.Name)
+	})
+	ctx := &Context{
+		Ctx:           context.Background(),
+		Gateway:       config.Gateway{ServersURL: server.URL},
+		TokenProvider: func(context.Context) (string, error) { return "test-token", nil },
+	}
+	for _, tool := range []string{"SendMessageToChat", "DeleteChat", "NoSuchTool"} {
+		if _, err := ctx.Read(config.MustService("teams"), tool, "read", nil); err == nil {
+			t.Errorf("Read(%s) succeeded", tool)
+		}
+	}
+}
+
+// ReadList turns a limit into as many pages as it takes.
+func TestReadListFollowsPages(t *testing.T) {
+	const total = 120
+	var sizes []any
+	server := setupMockMCPCallServer(t, func(w http.ResponseWriter, reqID int, params toolCallParams) {
+		sizes = append(sizes, params.Arguments["top"])
+		start := 0
+		if next, ok := params.Arguments["nextLink"].(string); ok {
+			fmt.Sscan(next, &start) //nolint:errcheck
+		}
+		messages := []map[string]any{}
+		for i := start; i < min(start+int(params.Arguments["top"].(float64)), total); i++ {
+			messages = append(messages, map[string]any{"id": i})
+		}
+		response := map[string]any{"messages": messages}
+		if end := start + len(messages); end < total {
+			response["nextLink"] = fmt.Sprint(end)
+		}
+		writeMCPSSE(t, w, reqID, map[string]any{"result": map[string]any{"structuredContent": response}})
+	})
+	ctx := &Context{
+		Ctx:           context.Background(),
+		Gateway:       config.Gateway{ServersURL: server.URL},
+		TokenProvider: func(context.Context) (string, error) { return "test-token", nil },
+	}
+	paging := Paging{SizeArg: "top", MaxSize: 50, CursorArg: "nextLink"}
+
+	for _, tt := range []struct {
+		limit, wantRows, wantCalls int
+		wantMore                   bool
+	}{
+		{limit: 20, wantRows: 20, wantCalls: 1, wantMore: true},
+		{limit: 75, wantRows: 75, wantCalls: 2, wantMore: true},
+		{limit: 500, wantRows: total, wantCalls: 3},
+	} {
+		sizes = nil
+		args := map[string]any{"chatId": "c"}
+		page, err := ctx.ReadList(config.MustService("teams"), "ListChatMessages", "list chat messages", args, "messages", paging, tt.limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Rows) != tt.wantRows || len(sizes) != tt.wantCalls || page.More() != tt.wantMore {
+			t.Errorf("limit %d: %d rows in %d calls, more %v; want %d in %d, %v", tt.limit, len(page.Rows), len(sizes), page.More(), tt.wantRows, tt.wantCalls, tt.wantMore)
+		}
+		if last := page.Rows[len(page.Rows)-1]["id"]; last != float64(tt.wantRows-1) {
+			t.Errorf("limit %d: last row = %v, want no row skipped or repeated", tt.limit, last)
+		}
+		if len(args) != 1 {
+			t.Errorf("limit %d: the caller's arguments were changed to %v", tt.limit, args)
+		}
+	}
+}
+
+func BenchmarkValidateArgs(b *testing.B) {
+	snap, err := mcp.LoadSnapshot("../../testdata/mcp-tools.json")
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -414,7 +483,7 @@ func BenchmarkValidateDryRunArgs(b *testing.B) {
 	args := map[string]any{"chatId": "abc"}
 	b.ReportAllocs()
 	for b.Loop() {
-		if result := validateDryRunArgs(tools, "DeleteChat", args); result == nil || !result.Valid {
+		if result := validateArgs(tools, "DeleteChat", args); result == nil || !result.Valid {
 			b.Fatalf("unexpected validation result: %+v", result)
 		}
 	}

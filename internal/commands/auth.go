@@ -66,22 +66,21 @@ func (c *AuthLoginCmd) Run(ctx *Context) error {
 		fmt.Fprintln(ctx.Output.Writer, "Opening browser for authentication...")
 	}
 
+	profile := auth.GatewayProfile(ctx.ClientID)
 	credOpts := auth.CredentialOptions{
 		DisableAutomaticAuthentication:           true,
 		AllowAutomaticAuthenticationWithoutCache: true,
 		DeviceCode:                               c.DeviceCode,
 		DeviceCodePrompt:                         ctx.Output.Writer,
 	}
-	clientID, recordFile := ctx.ClientID, config.AuthRecordFile
 	if noBrowser {
 		credOpts.RedirectPort = port
 	}
 	if c.WorkIQ {
-		clientID, recordFile = config.WorkIQClientID(), config.WorkIQAuthRecordFile
-		credOpts = auth.WorkIQOptions(credOpts)
-		credOpts.RedirectPort = port
+		profile = auth.WorkIQProfile()
+		credOpts.RedirectPort = port // its client is registered for one port
 	}
-	cred, err := auth.NewCredentialWithOptions(clientID, ctx.TenantID, credOpts)
+	cred, err := profile.NewCredential(ctx.TenantID, credOpts)
 	if err != nil {
 		return fmt.Errorf("create credential: %w", err)
 	}
@@ -110,8 +109,8 @@ func (c *AuthLoginCmd) Run(ctx *Context) error {
 	}
 
 	username := ""
-	if record, err := auth.LoadAuthRecordFile(recordFile); err == nil {
-		username = record.Username
+	if login, err := profile.Login(); err == nil {
+		username = login.Username
 	}
 	if username != "" {
 		fmt.Fprintf(ctx.Output.Writer, "Authenticated as %s\n", username)
@@ -127,42 +126,61 @@ func (c *AuthLoginCmd) Run(ctx *Context) error {
 type AuthStatusCmd struct{}
 
 func (c *AuthStatusCmd) Run(ctx *Context) error {
-	if err := printAuthRecordStatus(ctx, config.AuthRecordFile, "", "a365 auth login"); err != nil {
+	regular := auth.GatewayProfile(ctx.ClientID)
+	login, err := regular.Login()
+	if errors.Is(err, auth.ErrNotSignedIn) {
+		fmt.Fprintf(ctx.Output.Writer, "Not authenticated. Run '%s' to sign in.\n", regular.LoginCommand)
+	} else if err != nil {
 		return err
+	} else {
+		printLoginStatus(ctx, regular, login)
 	}
-	if auth.HasCachedAuthFile(config.WorkIQAuthRecordFile) {
-		return printAuthRecordStatus(ctx, config.WorkIQAuthRecordFile, "Work IQ ", "a365 auth login --workiq")
-	}
-	return nil
-}
 
-func printAuthRecordStatus(ctx *Context, file, label, loginCmd string) error {
-	record, err := auth.LoadAuthRecordFile(file)
-	if errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintf(ctx.Output.Writer, "%sNot authenticated. Run '%s' to sign in.\n", label, loginCmd)
+	// The dedicated Work IQ sign-in is optional, so its absence is not news.
+	workIQ := auth.WorkIQProfile()
+	login, err = workIQ.Login()
+	if errors.Is(err, auth.ErrNotSignedIn) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("cached %sauthentication record is invalid — run 'a365 auth logout' then '%s': %w", label, loginCmd, err)
+		return err
 	}
-
-	if record.Username != "" {
-		fmt.Fprintf(ctx.Output.Writer, "%sCached account: %s (token not verified)\n", label, record.Username)
-	} else {
-		fmt.Fprintf(ctx.Output.Writer, "%sCached account record found (token not verified)\n", label)
-	}
+	printLoginStatus(ctx, workIQ, login)
 	return nil
+}
+
+// printLoginStatus describes a saved login. Its tokens are kept elsewhere and
+// are not checked here.
+func printLoginStatus(ctx *Context, profile auth.Profile, login *auth.Login) {
+	if login.Username != "" {
+		fmt.Fprintf(ctx.Output.Writer, "%sCached account: %s (token not verified)\n", profile.Label, login.Username)
+	} else {
+		fmt.Fprintf(ctx.Output.Writer, "%sCached account record found (token not verified)\n", profile.Label)
+	}
+	if login.SavedElsewhere() {
+		fmt.Fprintf(ctx.Output.Writer, "%sTokens were saved by another a365 build (cache %q); run '%s' to use this one.\n", profile.Label, *login.TokenCache, profile.LoginCommand)
+	}
 }
 
 // AuthLogoutCmd clears cached credentials.
 type AuthLogoutCmd struct{}
 
 func (c *AuthLogoutCmd) Run(ctx *Context) error {
-	if err := auth.RemoveAuthRecord(); err != nil {
+	left, err := auth.Logout()
+	mcp.ClearSessions()
+	if errors.Is(err, auth.ErrNotSignedIn) {
+		fmt.Fprintln(ctx.Output.Writer, "Not signed in; there is no saved login to remove.")
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("logout: %w", err)
 	}
-	mcp.ClearSessions()
-	fmt.Fprintln(ctx.Output.Writer, "Logged out successfully. Cached credentials removed.")
+	if len(left) == 0 {
+		fmt.Fprintln(ctx.Output.Writer, "Logged out successfully. Cached credentials removed.")
+		return nil
+	}
+	fmt.Fprintln(ctx.Output.Writer, "Logged out, but this a365 build cannot clear the OS token cache, so tokens may remain there.")
+	fmt.Fprintf(ctx.Output.Writer, "Run 'a365 auth logout' with the build that signed in to remove them (cache: %s).\n", strings.Join(left, ", "))
 	return nil
 }
 

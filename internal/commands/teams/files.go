@@ -13,9 +13,9 @@ const maxTeamsUploadBytes = 4 << 20
 // Attachment selects an optional file for chats send, channels post, and dm:
 // a local file to upload, or an existing SharePoint/OneDrive file by URL.
 type Attachment struct {
-	File string `help:"Attach a local file (max 4 MB); the message becomes its caption" optional:"" type:"path"`
-	URL  string `name:"url" help:"Attach an existing SharePoint or OneDrive file by URL; the message becomes its caption" optional:""`
-	Name string `help:"File name for an uploaded --file (default: the local file name)" optional:""`
+	File string            `help:"Attach a local file (max 4 MB); the message becomes its caption" optional:"" type:"path"`
+	URL  commands.NonEmpty `name:"url" help:"Attach an existing SharePoint or OneDrive file by URL; the message becomes its caption" optional:""`
+	Name commands.NonEmpty `help:"File name for an uploaded --file (default: the local file name)" optional:""`
 }
 
 // present reports whether a file or URL was given.
@@ -33,54 +33,81 @@ func (a Attachment) validate() error {
 	return nil
 }
 
-// addFileArgs adds the attachment and caption to args and returns a display
-// summary that never includes file content.
-func addFileArgs(args map[string]any, att Attachment, caption string) (map[string]any, error) {
-	if err := att.validate(); err != nil {
-		return nil, err
+// messageTarget is a kind of place a message goes: Teams has a separate tool
+// for text and for files in each.
+type messageTarget struct{ textTool, fileTool string }
+
+var (
+	channelMessages = messageTarget{"SendMessageToChannel", "SendFileToChannel"}
+	chatMessages    = messageTarget{"SendMessageToChat", "SendFileToChat"}
+	directMessages  = messageTarget{"SendMessageToUser", "SendFileToUser"}
+)
+
+// messageOperation starts an operation that sends text, or a file with the text
+// as its caption. The caller adds the destination and descriptions. The
+// preview never includes the text or the file's content.
+func messageOperation(target messageTarget, text string, att Attachment) (commands.Operation, error) {
+	op := commands.Operation{
+		Service: teamsService,
+		Tool:    target.textTool,
+		Args:    map[string]any{},
+		Preview: map[string]any{},
 	}
-	display := map[string]any{"messageLength": len(caption)}
-	if caption != "" {
-		args["message"] = caption
+	if err := att.validate(); err != nil {
+		return op, err
+	}
+	if !att.present() {
+		if text == "" {
+			return op, fmt.Errorf("pass a message, or --file/--url to send a file")
+		}
+		op.Args["content"] = text
+		op.Preview["contentLength"] = len(text)
+		return op, nil
+	}
+
+	op.Tool = target.fileTool
+	op.Preview["messageLength"] = len(text)
+	if text != "" {
+		op.Args["message"] = text
 	}
 	if att.URL != "" {
-		args["fileUrl"] = att.URL
-		display["source"] = "url"
-		return display, nil
+		op.Args["fileUrl"] = string(att.URL)
+		op.Preview["source"] = "url"
+		return op, nil
 	}
 	content, err := commands.ReadFileBase64(att.File, maxTeamsUploadBytes)
 	if err != nil {
-		return nil, err
+		return op, err
 	}
-	name := att.Name
+	name := string(att.Name)
 	if name == "" {
 		name = filepath.Base(att.File)
 	}
-	args["fileContentBase64"] = content
-	args["fileName"] = name
-	display["source"] = "upload"
-	display["fileName"] = name
-	display["encodedLength"] = len(content)
-	return display, nil
+	op.Args["fileContentBase64"] = content
+	op.Args["fileName"] = name
+	op.Preview["source"] = "upload"
+	op.Preview["fileName"] = name
+	op.Preview["encodedLength"] = len(content)
+	return op, nil
 }
 
 // ChannelsFilesCmd lists files shared in a channel.
 type ChannelsFilesCmd struct {
-	TeamID    string `arg:"" help:"Team ID"`
-	ChannelID string `arg:"" help:"Channel ID"`
-	Max       int    `help:"Files per page (1-50)" default:"50"`
-	NextLink  string `name:"next-link" help:"nextLink from a previous page" optional:""`
+	TeamID    string            `arg:"" help:"Team ID"`
+	ChannelID string            `arg:"" help:"Channel ID"`
+	Max       int               `help:"Files per page (1-50)" default:"50"`
+	NextLink  commands.NonEmpty `name:"next-link" help:"nextLink from a previous page" optional:""`
 }
 
 func (c *ChannelsFilesCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"teamId": c.TeamID, "channelId": c.ChannelID}
 	if c.NextLink != "" {
-		args["nextLink"] = c.NextLink
-	} else if c.Max > 0 && c.Max != 50 {
+		args["nextLink"] = string(c.NextLink)
+	} else if c.Max > 0 {
 		args["top"] = c.Max
 	}
 
-	data, err := ctx.CallToolData(teamsEndpoint(), "ListChannelFiles", "list channel files", args)
+	data, err := ctx.Read(teamsService, "ListChannelFiles", "list channel files", args)
 	if err != nil {
 		return err
 	}

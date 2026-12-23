@@ -69,6 +69,22 @@ func TestAuthStatusCmd_RejectsCorruptRecord(t *testing.T) {
 	}
 }
 
+// Logout must not claim to have removed tokens that this build cannot reach.
+func TestAuthLogoutCmd_SaysWhenTokensRemain(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("A365_DISABLE_PERSISTENT_TOKEN_CACHE", "1")
+	if err := auth.GatewayProfile("").SaveLogin(&auth.Login{AuthenticationRecord: azidentity.AuthenticationRecord{Username: "alice@contoso.com", Version: "1.0"}}); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := (&AuthLogoutCmd{}).Run(&Context{Output: &output.Formatter{Writer: &buf}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); !strings.Contains(got, "tokens may remain") || strings.Contains(got, "credentials removed") {
+		t.Errorf("logout output = %q", got)
+	}
+}
+
 func TestAuthTokenCmd_JSONOutputIsValidJSON(t *testing.T) {
 	token := testJWT(t, map[string]any{
 		"appid": "00000000-0000-0000-0000-000000000000",
@@ -138,8 +154,8 @@ func TestEnsureAuth_HeadlessWithoutPersistentCache(t *testing.T) {
 	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("A365_DISABLE_PERSISTENT_TOKEN_CACHE", "1")
-	if err := auth.SaveAuthRecord(&azidentity.AuthenticationRecord{Username: "alice@contoso.com", Version: "1.0"}); err != nil {
-		t.Fatalf("SaveAuthRecord() error = %v", err)
+	if err := auth.GatewayProfile("").SaveLogin(&auth.Login{AuthenticationRecord: azidentity.AuthenticationRecord{Username: "alice@contoso.com", Version: "1.0"}}); err != nil {
+		t.Fatalf("SaveLogin() error = %v", err)
 	}
 
 	binDir := t.TempDir()

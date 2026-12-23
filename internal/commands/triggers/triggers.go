@@ -20,9 +20,7 @@ type TriggersCmd struct {
 	Evaluate TriggersEvaluateCmd `cmd:"" help:"Evaluate event against triggers"`
 }
 
-func triggersEndpoint() string {
-	return config.Endpoint("tasks")
-}
+var triggersService = config.MustService("triggers")
 
 // --- list_event_types ---
 
@@ -30,7 +28,7 @@ func triggersEndpoint() string {
 type TriggersEventsCmd struct{}
 
 func (c *TriggersEventsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(triggersEndpoint(), "list_event_types", "list event types", map[string]any{})
+	data, err := ctx.Read(triggersService, "list_event_types", "list event types", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -45,7 +43,7 @@ type TriggersSchemaCmd struct {
 }
 
 func (c *TriggersSchemaCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(triggersEndpoint(), "get_event_type_schema", "get event type schema", map[string]any{
+	data, err := ctx.Read(triggersService, "get_event_type_schema", "get event type schema", map[string]any{
 		"eventType": c.EventType,
 	})
 	if err != nil {
@@ -62,7 +60,7 @@ type TriggersValidateCmd struct {
 }
 
 func (c *TriggersValidateCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(triggersEndpoint(), "validate_trigger", "validate trigger", map[string]any{
+	data, err := ctx.Read(triggersService, "validate_trigger", "validate trigger", map[string]any{
 		"userRequest": c.UserRequest,
 	})
 	if err != nil {
@@ -84,37 +82,22 @@ type TriggersCreateCmd struct {
 }
 
 func (c *TriggersCreateCmd) Run(ctx *commands.Context) error {
-	if ctx.DryRun {
-		mcpArgs := map[string]any{
+	return ctx.Execute(commands.Operation{
+		Service: triggersService,
+		Tool:    "create_trigger_definition",
+		Args: map[string]any{
 			"validationToken": c.ValidationToken,
 			"name":            c.Name,
 			"eventType":       c.EventType,
 			"logic":           c.Logic,
 			"conditions":      c.Conditions,
 			"instructions":    c.Instructions,
-		}
-		return ctx.ValidateDryRun(triggersEndpoint(), "create_trigger_definition", fmt.Sprintf("create trigger %q", c.Name),
-			map[string]any{
-				"action":    "triggers.create",
-				"name":      c.Name,
-				"eventType": c.EventType,
-			},
-			mcpArgs,
-		)
-	}
-
-	data, err := ctx.CallToolData(triggersEndpoint(), "create_trigger_definition", "create trigger", map[string]any{
-		"validationToken": c.ValidationToken,
-		"name":            c.Name,
-		"eventType":       c.EventType,
-		"logic":           c.Logic,
-		"conditions":      c.Conditions,
-		"instructions":    c.Instructions,
+		},
+		Action:  "triggers.create",
+		Summary: fmt.Sprintf("create trigger %q", c.Name),
+		Preview: map[string]any{"name": c.Name, "eventType": c.EventType},
+		Done:    "Trigger created",
 	})
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Trigger created", data)
 }
 
 // --- list_trigger_definitions ---
@@ -123,7 +106,7 @@ func (c *TriggersCreateCmd) Run(ctx *commands.Context) error {
 type TriggersListCmd struct{}
 
 func (c *TriggersListCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(triggersEndpoint(), "list_trigger_definitions", "list triggers", map[string]any{})
+	data, err := ctx.Read(triggersService, "list_trigger_definitions", "list triggers", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -138,7 +121,7 @@ type TriggersGetCmd struct {
 }
 
 func (c *TriggersGetCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(triggersEndpoint(), "get_trigger_definition", "get trigger", map[string]any{
+	data, err := ctx.Read(triggersService, "get_trigger_definition", "get trigger", map[string]any{
 		"id": c.ID,
 	})
 	if err != nil {
@@ -156,28 +139,15 @@ type TriggersUpdateCmd struct {
 }
 
 func (c *TriggersUpdateCmd) Run(ctx *commands.Context) error {
-	if ctx.DryRun {
-		mcpArgs := map[string]any{
-			"validationToken": c.ValidationToken,
-			"id":              c.ID,
-		}
-		return ctx.ValidateDryRun(triggersEndpoint(), "update_trigger_definition", fmt.Sprintf("update trigger %s", c.ID),
-			map[string]any{
-				"action": "triggers.update",
-				"id":     c.ID,
-			},
-			mcpArgs,
-		)
-	}
-
-	data, err := ctx.CallToolData(triggersEndpoint(), "update_trigger_definition", "update trigger", map[string]any{
-		"validationToken": c.ValidationToken,
-		"id":              c.ID,
+	return ctx.Execute(commands.Operation{
+		Service: triggersService,
+		Tool:    "update_trigger_definition",
+		Args:    map[string]any{"validationToken": c.ValidationToken, "id": c.ID},
+		Action:  "triggers.update",
+		Summary: fmt.Sprintf("update trigger %s", c.ID),
+		Preview: map[string]any{"id": c.ID},
+		Done:    "Trigger updated",
 	})
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Trigger updated", data)
 }
 
 // --- delete_trigger_definition ---
@@ -189,25 +159,18 @@ type TriggersDeleteCmd struct {
 
 func (c *TriggersDeleteCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"id": c.ID}
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(triggersEndpoint(), "delete_trigger_definition", fmt.Sprintf("delete trigger %s", c.ID),
-			map[string]any{
-				"action": "triggers.delete",
-				"id":     c.ID,
-			},
-			args,
-		)
-	}
 
-	if err := ctx.Confirm(fmt.Sprintf("delete trigger %s", c.ID)); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(triggersEndpoint(), "delete_trigger_definition", "delete trigger", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Trigger deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: triggersService,
+		Tool:    "delete_trigger_definition",
+		Args:    args,
+		Action:  "triggers.delete",
+		Summary: fmt.Sprintf("delete trigger %s", c.ID),
+		Preview: map[string]any{
+			"id": c.ID,
+		},
+		Done: "Trigger deleted",
+	})
 }
 
 // --- evaluate_event_triggers ---
@@ -219,7 +182,7 @@ type TriggersEvaluateCmd struct {
 }
 
 func (c *TriggersEvaluateCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(triggersEndpoint(), "evaluate_event_triggers", "evaluate triggers", map[string]any{
+	data, err := ctx.Read(triggersService, "evaluate_event_triggers", "evaluate triggers", map[string]any{
 		"eventType":     c.EventType,
 		"eventDataJson": c.EventDataJSON,
 	})

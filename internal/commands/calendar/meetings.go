@@ -9,30 +9,26 @@ import (
 
 // MeetingRef identifies a Teams meeting for transcript, recap, and attendance.
 type MeetingRef struct {
-	JoinURL   string `arg:"" help:"Teams meeting join URL (onlineMeeting.joinUrl from list or view)"`
-	Organizer string `help:"Organizer's user ID (GUID), when you did not organize the meeting" optional:""`
+	JoinURL   string            `arg:"" help:"Teams meeting join URL (onlineMeeting.joinUrl from list or view)"`
+	Organizer commands.NonEmpty `help:"Organizer's user ID (GUID), when you did not organize the meeting" optional:""`
 }
 
 func meetingArgs(ref MeetingRef) map[string]any {
 	args := map[string]any{"joinWebUrl": ref.JoinURL}
-	if ref.Organizer != "" {
-		args["organizerUserId"] = ref.Organizer
-	}
+	commands.SetNonEmpty(args, "organizerUserId", ref.Organizer)
 	return args
 }
 
 // CalTranscriptCmd gets a Teams meeting transcript.
 type CalTranscriptCmd struct {
 	MeetingRef `embed:""`
-	ID         string `name:"id" help:"Transcript ID (default: the latest)" optional:""`
+	ID         commands.NonEmpty `name:"id" help:"Transcript ID (default: the latest)" optional:""`
 }
 
 func (c *CalTranscriptCmd) Run(ctx *commands.Context) error {
 	args := meetingArgs(c.MeetingRef)
-	if c.ID != "" {
-		args["transcriptId"] = c.ID
-	}
-	data, err := ctx.CallToolData(calEndpoint(), "GetOnlineMeetingTranscripts", "get transcript", args)
+	commands.SetNonEmpty(args, "transcriptId", c.ID)
+	data, err := ctx.Read(calService, "GetOnlineMeetingTranscripts", "get transcript", args)
 	if err != nil {
 		return err
 	}
@@ -42,15 +38,13 @@ func (c *CalTranscriptCmd) Run(ctx *commands.Context) error {
 // CalRecapCmd gets the Copilot-generated recap (AI insights) of a meeting.
 type CalRecapCmd struct {
 	MeetingRef `embed:""`
-	ID         string `name:"id" help:"AI insight ID (default: the latest)" optional:""`
+	ID         commands.NonEmpty `name:"id" help:"AI insight ID (default: the latest)" optional:""`
 }
 
 func (c *CalRecapCmd) Run(ctx *commands.Context) error {
 	args := meetingArgs(c.MeetingRef)
-	if c.ID != "" {
-		args["aiInsightId"] = c.ID
-	}
-	data, err := ctx.CallToolData(calEndpoint(), "GetOnlineMeetingAiInsights", "get meeting recap", args)
+	commands.SetNonEmpty(args, "aiInsightId", c.ID)
+	data, err := ctx.Read(calService, "GetOnlineMeetingAiInsights", "get meeting recap", args)
 	if err != nil {
 		return err
 	}
@@ -60,19 +54,17 @@ func (c *CalRecapCmd) Run(ctx *commands.Context) error {
 // CalAttendanceCmd gets a meeting attendance report.
 type CalAttendanceCmd struct {
 	MeetingRef `embed:""`
-	ID         string `name:"id" help:"Attendance report ID (default: the latest session)" optional:""`
-	Max        int    `help:"Maximum attendance records (1-100)" default:"50"`
+	ID         commands.NonEmpty `name:"id" help:"Attendance report ID (default: the latest session)" optional:""`
+	Max        int               `help:"Maximum attendance records (1-100)" default:"50"`
 }
 
 func (c *CalAttendanceCmd) Run(ctx *commands.Context) error {
 	args := meetingArgs(c.MeetingRef)
-	if c.ID != "" {
-		args["attendanceReportId"] = c.ID
-	}
-	if c.Max > 0 && c.Max != 50 {
+	commands.SetNonEmpty(args, "attendanceReportId", c.ID)
+	if c.Max > 0 {
 		args["top"] = c.Max
 	}
-	data, err := ctx.CallToolData(calEndpoint(), "GetOnlineMeetingAttendanceReports", "get attendance", args)
+	data, err := ctx.Read(calService, "GetOnlineMeetingAttendanceReports", "get attendance", args)
 	if err != nil {
 		return err
 	}

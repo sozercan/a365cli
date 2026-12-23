@@ -114,7 +114,7 @@ a365 uses Entra ID interactive browser authentication with PKCE. On a supported 
 
 On headless machines (SSH sessions, containers, remote VMs), use `a365 auth login --no-browser`. It prints the sign-in URL instead of launching a browser. Open it in a browser on your own machine, which still satisfies Conditional Access. The redirect back goes to `http://localhost:8400` (change it with `--port`), so forward that port to the remote host first, for example `ssh -L 8400:localhost:8400 <host>`. VS Code Remote and similar tools may forward it automatically. On Linux, login switches to this mode automatically when no browser launcher (`xdg-open`, `x-www-browser`, `www-browser`) is found. `--device-code` is also available, but many organizations block it with Conditional Access (error 53003). Headless login needs a build with the persistent token cache, such as a CGO-enabled `make install` on Linux, so later commands can reuse the tokens. The portable Linux and Windows release binaries don't have that cache, so they refuse headless login with an explanation.
 
-On Linux the token cache is an encrypted file under `~/.cache/.IdentityService`, and its encryption key lives in the kernel keyring. That key is lost on reboot and, on most systems, after 3 days without use (`kernel.keys.persistent_keyring_expiry`, default 259200 seconds), so `a365 auth login` is needed again after either. An administrator can raise that sysctl to keep sign-ins longer. `a365 auth logout` deletes the cache file and does not need libsecret.
+On Linux the token cache is an encrypted file under `~/.cache/.IdentityService`, and its encryption key lives in the kernel keyring. That key is lost on reboot and, on most systems, after 3 days without use (`kernel.keys.persistent_keyring_expiry`, default 259200 seconds), so `a365 auth login` is needed again after either. An administrator can raise that sysctl to keep sign-ins longer. `a365 auth logout` deletes the cache file and does not need libsecret. A build without the persistent cache cannot clear tokens that another build saved, and says so.
 
 A built-in client ID is provided by default. If your tenant requires a custom app registration, set your own via `--client-id` or `A365_CLIENT_ID`.
 
@@ -142,12 +142,12 @@ a365 auth logout
 | Variable | Flag | Description |
 |----------|------|-------------|
 | `A365_CLIENT_ID` | `--client-id` | Entra app client ID (default: `aebc6443-996d-45c2-90f0-388ff96faa56`) |
-| `A365_TENANT_ID` | `--tenant-id` | Entra tenant ID (optional, defaults to `organizations`) |
+| `A365_TENANT_ID` | `--tenant-id` | Entra tenant to sign in to: a GUID or a verified domain (optional, defaults to `organizations`). A domain must be the one used for `a365 auth login` |
 | `A365_ENDPOINT` | — | Override the agent365 base URL |
 | `A365_WORKIQ_CLIENT_ID` | — | Pin Work IQ to this client's `auth login --workiq` sign-in (default: try the regular login, then Microsoft's Work IQ CLI app) |
 | `A365_WORKIQ_ENDPOINT` | — | Override the Work IQ MCP endpoint |
 | `A365_MCP_RESPONSE_HEADER_TIMEOUT` | — | Override the MCP HTTP response-header timeout (for example `180s`, `5m`) |
-| `A365_COPILOT_RESPONSE_HEADER_TIMEOUT` | — | Override the Copilot MCP response-header timeout (default: `5m`) |
+| `A365_COPILOT_RESPONSE_HEADER_TIMEOUT` | — | Override the response-header timeout of Copilot and Work IQ (default: `5m`) |
 
 ## Configuration
 
@@ -172,7 +172,7 @@ CLI flags and env vars always take precedence over config file values.
 | [Planner](docs/planner.md) | — | 13 | Plans, tasks, goals |
 | [SharePoint](docs/sharepoint.md) | `sp` | 17 | Files, folders, sites, sharing, labels |
 | [SharePoint Lists](docs/sp-lists.md) | — | 16 | Lists, items, columns |
-| [OneDrive](docs/onedrive-remote.md) | `odr` | 17 | Personal OneDrive file management |
+| [OneDrive](docs/onedrive-remote.md) | `odr` | 16 | Personal OneDrive file management |
 | [Me](docs/me.md) | — | 5 | User profiles, org chart |
 | [Copilot](docs/copilot.md) | — | 2 | Natural language M365 search with agent-aware chat |
 | [Word](docs/word.md) | — | 4 | Documents, comments |
@@ -215,9 +215,13 @@ Q4 Budget Review
 
 `--json` and `--plain` still work as shorthand.
 
+When a list goes on after the entries shown, table and TSV output say so on stderr, and JSON includes the server's `nextLink` if it gave one.
+
 ## Safety
 
-All write operations support `--dry-run` with schema validation — arguments are validated against the server's published JSON Schema without executing the tool. Destructive operations prompt for confirmation (skip with `--force`, fail with `--no-input`).
+All write operations support `--dry-run` with schema validation — arguments are validated against the server's published JSON Schema without executing the tool. Destructive operations prompt for confirmation (skip with `--force`, fail with `--no-input`). Besides deletions, that covers canceling a meeting and removing a license or a sensitivity label.
+
+An option given an empty value is never quietly ignored. Where empty is meaningful it is sent, so `mail update ID --subject ""` clears the subject. Where it is not, as for an ID, a URL, or an ETag, it is an error: `sp rm LIB ITEM --etag "$ETAG"` stops if `ETAG` is unset instead of deleting unconditionally.
 
 ```bash
 # Preview without executing (validates args against server schema)
@@ -228,7 +232,7 @@ Dry run: would send message to chat 19:abc@thread.v2
 
 # JSON dry-run (for agents/CI)
 $ a365 teams chats send "19:abc@thread.v2" "Hello" --dry-run -o json
-{"action":"chats.send","chatId":"19:abc@thread.v2","content":"Hello","dry_run":true,"validation":{"valid":true,"errors":null}}
+{"action":"chats.send","argKeys":["chatId","content"],"chatId":"19:abc@thread.v2","contentLength":5,"dry_run":true,"tool":"SendMessageToChat","validation":{"valid":true,"errors":null}}
 ```
 
 ## Global Flags

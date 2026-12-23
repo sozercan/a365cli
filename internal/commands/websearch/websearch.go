@@ -10,9 +10,7 @@ type WebSearchCmd struct {
 	Search WebSearchSearchCmd `cmd:"" help:"Search the web"`
 }
 
-func websearchEndpoint() string {
-	return config.Endpoint("websearch")
-}
+var websearchService = config.MustService("websearch")
 
 // WebSearchSearchCmd searches the web.
 type WebSearchSearchCmd struct {
@@ -26,7 +24,7 @@ func (c *WebSearchSearchCmd) Run(ctx *commands.Context) error {
 		"urls":  c.URLs,
 	}
 
-	data, err := ctx.CallToolData(websearchEndpoint(), "SearchWeb", "search web", args)
+	data, err := ctx.Read(websearchService, "SearchWeb", "search web", args)
 	if err != nil {
 		return err
 	}

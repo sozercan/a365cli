@@ -135,3 +135,46 @@ func ToRows(data map[string]any, key string) []map[string]any {
 	}
 	return rows
 }
+
+// Page is one list response: some rows, and whether there are more.
+type Page struct {
+	// Rows are the entries. It is nil when the response holds no list, and
+	// empty when it holds an empty one.
+	Rows []map[string]any
+	// Next is the cursor for the rows after these, empty if there are none or
+	// the server gave no cursor.
+	Next string
+
+	cut  bool           // rows were dropped to respect a limit
+	data map[string]any // the whole response
+}
+
+// More reports whether the list goes on after Rows.
+func (p Page) More() bool { return p.cut || p.Next != "" }
+
+// Limit keeps the first max rows (0 keeps all). The cursor is dropped with the
+// rows before it: continuing from it would skip them.
+func (p Page) Limit(max int) Page {
+	if max > 0 && len(p.Rows) > max {
+		p.Rows, p.Next, p.cut = p.Rows[:max], "", true
+	}
+	return p
+}
+
+// PageOf finds the named list in a response. Servers either name the list or
+// use Microsoft Graph's "value"; ExtractContent calls a bare array "items".
+func PageOf(data map[string]any, entity string) Page {
+	page := Page{data: data}
+	for _, key := range []string{entity, "value", "items"} {
+		if page.Rows = ToRows(data, key); page.Rows != nil {
+			break
+		}
+	}
+	for _, key := range []string{"nextLink", "@odata.nextLink"} {
+		if next, ok := data[key].(string); ok && next != "" {
+			page.Next = next
+			break
+		}
+	}
+	return page
+}

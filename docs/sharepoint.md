@@ -23,7 +23,7 @@ Files and folders are addressed by **document library ID** (also called a drive 
 | `sharepoint rename` | Rename a file or folder | `<library-id>` `<item-id>` `<new-name>` `--etag` |
 | `sharepoint share` | Share a file or folder with people | `<library-id>` `<item-id>` `--to` `--role` `--message` `--no-notify` |
 | `sharepoint labels` | List available sensitivity labels | |
-| `sharepoint label` | Set sensitivity label on a file | `<library-id>` `<file-id>` `<label-id>` `--justification` |
+| `sharepoint label` | Set or remove the sensitivity label on a file | `<library-id>` `<file-id>` and `<label-id>` or `--remove`, `--justification` |
 | `sharepoint status` | Check async operation status | `<operation-token>` |
 
 ## Examples
@@ -60,12 +60,14 @@ a365 sp status OPERATION_TOKEN
 # Give two people edit access
 a365 sp share LIBRARY_ID ITEM_ID --to alice@contoso.com --to bob@contoso.com --role write
 
-# Apply a sensitivity label
+# Apply a sensitivity label, or remove it (prompts for confirmation)
 a365 sp labels
 a365 sp label LIBRARY_ID FILE_ID LABEL_ID
+a365 sp label LIBRARY_ID FILE_ID --remove --justification "Published"
 
-# Delete a file (prompts for confirmation)
+# Delete a file (prompts for confirmation), optionally only if it is unchanged
 a365 sp rm LIBRARY_ID ITEM_ID
+a365 sp rm LIBRARY_ID ITEM_ID --etag ETAG
 
 # Get metadata for a file by URL
 a365 sp get --url "https://contoso.sharepoint.com/sites/eng/Shared Documents/spec.docx"

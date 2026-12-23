@@ -1,6 +1,7 @@
 package output
 
 import (
+	"cmp"
 	"fmt"
 	"html"
 	"regexp"
@@ -61,6 +62,49 @@ func formatTime(s string) string {
 		return t.Local().Format("Mon 15:04")
 	}
 	return t.Local().Format("Jan 2")
+}
+
+// formatEventTime formats a calendar event's start or end, which Microsoft
+// Graph gives as a wall-clock time beside the name of its time zone. It is
+// shown in local time. Graph also names zones the Windows way ("Pacific
+// Standard Time"), which cannot be converted here; the zone is then shown with
+// the time, since the time means nothing without it.
+func formatEventTime(v any) string {
+	const layout = "2006-01-02 15:04"
+	event, ok := v.(map[string]any)
+	if !ok {
+		s, _ := v.(string)
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.Local().Format(layout)
+		}
+		return s
+	}
+	wall, zone := getString(event, "dateTime"), getString(event, "timeZone")
+	if t, err := time.Parse(time.RFC3339, wall); err == nil {
+		return t.Local().Format(layout) // the time carries its own offset
+	}
+	t, err := time.Parse("2006-01-02T15:04:05", wall) // accepts fractions too
+	if err != nil {
+		return wall
+	}
+	if zone != "" {
+		if loc, err := time.LoadLocation(zone); err == nil {
+			t, _ = time.ParseInLocation("2006-01-02T15:04:05", wall, loc)
+			return t.Local().Format(layout)
+		}
+	}
+	return strings.TrimSpace(t.Format(layout) + " " + zone)
+}
+
+// personName returns the name, or else the address, of a mail or calendar
+// participant ({emailAddress: {name, address}}).
+func personName(v any) string {
+	person, _ := v.(map[string]any)
+	address, ok := person["emailAddress"].(map[string]any)
+	if !ok {
+		return getString(person, "name")
+	}
+	return cmp.Or(getString(address, "name"), getString(address, "address"))
 }
 
 func truncate(s string, max int) string {
@@ -244,7 +288,8 @@ var MembersColumns = []Column{
 	{Header: "EMAIL", Width: 35, Extract: func(row map[string]any) string {
 		return getString(row, "email")
 	}},
-	{Header: "ID", Width: 36, Extract: func(row map[string]any) string {
+	// A membership ID is longer than a GUID, and commands need all of it.
+	{Header: "ID", Width: 0, Extract: func(row map[string]any) string {
 		return getString(row, "id")
 	}},
 	{Header: "ROLES", Width: 10, Extract: func(row map[string]any) string {
@@ -274,27 +319,7 @@ var MailColumns = []Column{
 		return formatTime(getString(row, "receivedDateTime"))
 	}},
 	{Header: "FROM", Width: 25, Extract: func(row map[string]any) string {
-		from, ok := row["from"]
-		if !ok || from == nil {
-			return ""
-		}
-		fm, ok := from.(map[string]any)
-		if !ok {
-			return ""
-		}
-		ea, ok := fm["emailAddress"]
-		if !ok || ea == nil {
-			return getString(fm, "name")
-		}
-		eam, ok := ea.(map[string]any)
-		if !ok {
-			return ""
-		}
-		name := getString(eam, "name")
-		if name != "" {
-			return truncate(name, 25)
-		}
-		return truncate(getString(eam, "address"), 25)
+		return truncate(personName(row["from"]), 25)
 	}},
 	{Header: "SUBJECT", Width: 50, Extract: func(row map[string]any) string {
 		return truncate(getString(row, "subject"), 50)
@@ -318,42 +343,17 @@ var MailColumns = []Column{
 
 // CalendarColumns defines display columns for calendar events.
 var CalendarColumns = []Column{
-	{Header: "START", Width: 16, Extract: func(row map[string]any) string {
-		start, ok := row["start"]
-		if !ok || start == nil {
-			return formatTime(getString(row, "startDateTime"))
+	{Header: "START", Width: 0, Extract: func(row map[string]any) string {
+		if start, ok := row["start"]; ok && start != nil {
+			return formatEventTime(start)
 		}
-		sm, ok := start.(map[string]any)
-		if !ok {
-			return ""
-		}
-		return formatTime(getString(sm, "dateTime"))
+		return formatEventTime(row["startDateTime"])
 	}},
 	{Header: "SUBJECT", Width: 40, Extract: func(row map[string]any) string {
 		return truncate(getString(row, "subject"), 40)
 	}},
 	{Header: "ORGANIZER", Width: 25, Extract: func(row map[string]any) string {
-		org, ok := row["organizer"]
-		if !ok || org == nil {
-			return ""
-		}
-		om, ok := org.(map[string]any)
-		if !ok {
-			return ""
-		}
-		ea, ok := om["emailAddress"]
-		if !ok || ea == nil {
-			return ""
-		}
-		eam, ok := ea.(map[string]any)
-		if !ok {
-			return ""
-		}
-		name := getString(eam, "name")
-		if name != "" {
-			return truncate(name, 25)
-		}
-		return truncate(getString(eam, "address"), 25)
+		return truncate(personName(row["organizer"]), 25)
 	}},
 	{Header: "ID", Width: 0, Extract: func(row map[string]any) string {
 		return getString(row, "id")
@@ -384,45 +384,49 @@ var PlannerTaskColumns = []Column{
 		return getString(row, "id")
 	}},
 	{Header: "STATUS", Width: 12, Extract: func(row map[string]any) string {
-		pct := row["percentComplete"]
-		if pct == nil {
-			return ""
-		}
-		switch v := pct.(type) {
-		case float64:
-			if v == 100 {
-				return "completed"
-			} else if v > 0 {
-				return "in progress"
-			}
-			return "not started"
-		default:
-			return fmt.Sprintf("%v", v)
-		}
+		return plannerStatus(row["percentComplete"])
 	}},
 	{Header: "PRIORITY", Width: 8, Extract: func(row map[string]any) string {
-		p := row["priority"]
-		if p == nil {
-			return ""
-		}
-		switch v := p.(type) {
-		case float64:
-			switch int(v) {
-			case 1:
-				return "urgent"
-			case 3:
-				return "important"
-			case 5:
-				return "medium"
-			case 9:
-				return "low"
-			default:
-				return fmt.Sprintf("%d", int(v))
-			}
-		default:
-			return fmt.Sprintf("%v", v)
-		}
+		return plannerPriority(row["priority"])
 	}},
+}
+
+// plannerStatus names a task's progress. Planner stores it as a percentage,
+// of which its apps use only 0, 50, and 100.
+func plannerStatus(percent any) string {
+	v, ok := percent.(float64)
+	switch {
+	case percent == nil:
+		return ""
+	case !ok:
+		return fmt.Sprint(percent)
+	case v >= 100:
+		return "completed"
+	case v > 0:
+		return "in progress"
+	default:
+		return "not started"
+	}
+}
+
+// plannerPriority names a task's priority. Planner stores it as a number from
+// 0 (highest) to 10 and gives each of its four names a range.
+func plannerPriority(priority any) string {
+	v, ok := priority.(float64)
+	switch {
+	case priority == nil:
+		return ""
+	case !ok || v < 0 || v > 10:
+		return fmt.Sprint(priority)
+	case v <= 1:
+		return "urgent"
+	case v <= 4:
+		return "important"
+	case v <= 7:
+		return "medium"
+	default:
+		return "low"
+	}
 }
 
 // --- User columns ---
@@ -453,24 +457,10 @@ var CopilotAgentColumns = []Column{
 		return truncate(getString(row, "name"), 32)
 	}},
 	{Header: "SELECTOR", Width: 20, Extract: func(row map[string]any) string {
-		selector := getString(row, "selector")
-		if selector != "" {
-			return selector
-		}
-		return getString(row, "agentId")
+		return getString(row, "selector")
 	}},
 	{Header: "STATUS", Width: 10, Extract: func(row map[string]any) string {
-		status := getString(row, "status")
-		if status != "" {
-			return status
-		}
-		if shared, ok := row["sharedSelector"].(bool); ok && shared {
-			return "shared"
-		}
-		if targetable, ok := row["targetable"].(bool); ok && targetable {
-			return "ok"
-		}
-		return ""
+		return getString(row, "status")
 	}},
 	{Header: "TITLE ID", Width: 0, Extract: func(row map[string]any) string {
 		return getString(row, "titleId")

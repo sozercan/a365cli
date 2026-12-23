@@ -10,8 +10,11 @@ import (
 
 // SnapshotServer records the tools one MCP server published at snapshot time.
 type SnapshotServer struct {
-	Server string     `json:"server"`
-	Tools  []ToolInfo `json:"tools"`
+	Server string `json:"server"`
+	// Unavailable says why the server published no tools to the account that
+	// took the snapshot. Commands for it cannot be checked offline.
+	Unavailable string     `json:"unavailable,omitempty"`
+	Tools       []ToolInfo `json:"tools"`
 }
 
 // Snapshot maps service aliases to the tool schemas their servers published.

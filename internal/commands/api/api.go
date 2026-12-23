@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -23,22 +23,22 @@ type APICmd struct {
 	Coverage APICoverageCmd `cmd:"" help:"Diff live tool schemas against the checked-in snapshot"`
 }
 
-// resolveEndpoint maps a configured service alias or a raw gateway server name
-// (mcp_*) to its endpoint, so servers not yet in config can be explored.
-func resolveEndpoint(service string) (server, endpoint string, err error) {
-	server = config.ResolveServer(service)
-	if server == "" {
-		return "", "", fmt.Errorf("unknown service %q: use a name from 'a365 api servers' or a gateway server name such as mcp_JiraServer", service)
+// lookupService resolves a service name or a raw gateway server name (mcp_*),
+// so servers without commands can be explored too.
+func lookupService(name string) (config.Service, error) {
+	service, ok := config.LookupService(name)
+	if !ok {
+		return service, fmt.Errorf("unknown service %q: use a name from 'a365 api servers' or a gateway server name such as mcp_JiraServer", name)
 	}
-	return server, config.ServerEndpoint(server), nil
+	return service, nil
 }
 
 // listTools fetches a server's live tool list. JSON-RPC errors returned in an
 // HTTP 200 envelope are errors, not an empty list.
-func listTools(ctx *commands.Context, endpoint string) ([]mcp.ToolInfo, error) {
-	client := ctx.NewMCPClient(endpoint)
-	if err := client.Initialize(ctx.Ctx); err != nil {
-		return nil, fmt.Errorf("initialize: %w", err)
+func listTools(ctx *commands.Context, service config.Service) ([]mcp.ToolInfo, error) {
+	client, err := ctx.Connect(service)
+	if err != nil {
+		return nil, err
 	}
 	resp, err := client.ListTools(ctx.Ctx)
 	if err != nil {
@@ -58,36 +58,46 @@ type serviceTools struct {
 	err   error
 }
 
-// listServiceTools fetches each endpoint once, retaining input order and
-// per-service failures. Resolve all names before starting any requests.
-func listServiceTools(ctx *commands.Context, services []string) ([]*serviceTools, error) {
-	results := make([]*serviceTools, len(services))
-	byEndpoint := make(map[string]*serviceTools)
-	for i, service := range services {
-		_, endpoint, err := resolveEndpoint(service)
-		if err != nil {
-			return nil, err
+// noTools describes a server that answered with an empty tool list. The
+// gateway does so both for a server that does not exist and for one that the
+// account may not use, without saying which.
+const noTools = "lists no tools (not found, or not available to this account)"
+
+// listServiceTools fetches each service's tools, retaining input order and
+// per-service failures. A missing gateway sign-in fails them all alike, so it
+// is reported once, but only if a service needs it.
+func listServiceTools(ctx *commands.Context, services []config.Service) ([]serviceTools, error) {
+	for _, service := range services {
+		if service.SignIn == config.GatewaySignIn {
+			if err := ctx.EnsureAuth(); err != nil {
+				return nil, err
+			}
+			break
 		}
-		if byEndpoint[endpoint] == nil {
-			byEndpoint[endpoint] = &serviceTools{}
-		}
-		results[i] = byEndpoint[endpoint]
 	}
 
 	// Cover the 25 configured services in two waves without unbounded
 	// fan-out for larger custom catalogs.
 	const maxConcurrent = 13
 	slots := make(chan struct{}, maxConcurrent)
+	results := make([]serviceTools, len(services))
 	var wg sync.WaitGroup
-	for endpoint, result := range byEndpoint {
+	for i, service := range services {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			result.tools, result.err = listTools(ctx, endpoint)
+			results[i].tools, results[i].err = listTools(ctx, service)
 		})
 	}
 	wg.Wait()
 	return results, nil
+}
+
+// configuredServices returns every configured service, by name.
+func configuredServices() []config.Service {
+	return slices.SortedFunc(slices.Values(config.Services), func(a, b config.Service) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 }
 
 // APIServersCmd lists all known MCP servers and probes for tool counts.
@@ -96,50 +106,29 @@ type APIServersCmd struct {
 }
 
 func (c *APIServersCmd) Run(ctx *commands.Context) error {
-	if c.Probe {
-		if err := ctx.EnsureAuth(); err != nil {
-			return err
-		}
+	services := configuredServices()
+	rows := make([]map[string]any, len(services))
+	for i, service := range services {
+		rows[i] = map[string]any{"service": service.Name, "server": service.Server}
 	}
-
-	servers := config.Servers
-	names := make([]string, 0, len(servers))
-	for name := range servers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
 	if !c.Probe {
-		rows := make([]map[string]any, 0, len(names))
-		for _, name := range names {
-			rows = append(rows, map[string]any{
-				"service": name,
-				"server":  servers[name],
-			})
-		}
 		return ctx.Output.PrintList("servers", output.APIServerColumns, rows)
 	}
 
-	results, err := listServiceTools(ctx, names)
+	results, err := listServiceTools(ctx, services)
 	if err != nil {
 		return err
 	}
-	rows := make([]map[string]any, 0, len(names))
-	for i, name := range names {
-		tools, err := results[i].tools, results[i].err
+	for i, result := range results {
 		status := "ok"
 		switch {
-		case err != nil:
-			status = "error: " + err.Error()
-		case len(tools) == 0:
-			status = "no tools"
+		case result.err != nil:
+			status = "error: " + result.err.Error()
+		case len(result.tools) == 0:
+			status = noTools
 		}
-		rows = append(rows, map[string]any{
-			"service": name,
-			"server":  servers[name],
-			"tools":   len(tools),
-			"status":  status,
-		})
+		rows[i]["tools"] = len(result.tools)
+		rows[i]["status"] = status
 	}
 	return ctx.Output.PrintList("servers", output.APIServerProbeColumns, rows)
 }
@@ -151,12 +140,12 @@ type APIToolsCmd struct {
 }
 
 func (c *APIToolsCmd) Run(ctx *commands.Context) error {
-	_, endpoint, err := resolveEndpoint(c.Service)
+	service, err := lookupService(c.Service)
 	if err != nil {
 		return err
 	}
 
-	tools, err := listTools(ctx, endpoint)
+	tools, err := listTools(ctx, service)
 	if err != nil {
 		return err
 	}
@@ -175,7 +164,7 @@ func (c *APIToolsCmd) Run(ctx *commands.Context) error {
 	}
 
 	if len(tools) == 0 && ctx.Output.Format == output.FormatHuman {
-		fmt.Fprintf(ctx.Output.Writer, "No tools found for %s\n", c.Service)
+		fmt.Fprintf(ctx.Output.Writer, "%s %s\n", c.Service, noTools)
 		return nil
 	}
 
@@ -206,7 +195,7 @@ type APICallCmd struct {
 }
 
 func (c *APICallCmd) Run(ctx *commands.Context) error {
-	_, endpoint, err := resolveEndpoint(c.Service)
+	service, err := lookupService(c.Service)
 	if err != nil {
 		return err
 	}
@@ -216,42 +205,23 @@ func (c *APICallCmd) Run(ctx *commands.Context) error {
 		return fmt.Errorf("invalid JSON arguments: %w", err)
 	}
 
-	action := fmt.Sprintf("call %s on %s", c.Tool, c.Service)
-	if ctx.DryRun {
-		keys := make([]string, 0, len(args))
-		for k := range args {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		return ctx.ValidateDryRun(endpoint, c.Tool, action,
-			map[string]any{
-				"action":  "api.call",
-				"service": c.Service,
-				"tool":    c.Tool,
-				"argKeys": keys,
-			},
-			args,
-		)
+	// A raw call is confirmed exactly when the command for the tool would be.
+	// The effect of a tool a365 has no command for is unknown, so that is
+	// confirmed as well.
+	summary := fmt.Sprintf("call %s on %s", c.Tool, c.Service)
+	if !ctx.DryRun && commands.EffectOf(service, c.Tool, args) == commands.EffectUnknown {
+		summary += " (a365 does not know whether it changes anything)"
 	}
-
-	// Raw calls bypass the per-command guards, so keep the destructive-verb
-	// confirmation the regular delete/remove commands require.
-	if isDestructiveTool(c.Tool) {
-		if err := ctx.Confirm(action); err != nil {
-			return err
-		}
-	}
-
-	data, err := ctx.CallToolData(endpoint, c.Tool, "call "+c.Tool, args)
-	if err != nil {
+	data, performed, err := ctx.Perform(commands.Operation{
+		Service: service,
+		Tool:    c.Tool,
+		Args:    args,
+		Action:  "api.call",
+		Summary: summary,
+		Preview: map[string]any{"service": c.Service},
+	})
+	if err != nil || !performed {
 		return err
 	}
 	return ctx.Output.PrintItem(data)
-}
-
-// isDestructiveTool reports whether a tool name starts with a destructive verb
-// (deleteListItem, remove_member, DeleteChat).
-func isDestructiveTool(name string) bool {
-	lower := strings.ToLower(name)
-	return strings.HasPrefix(lower, "delete") || strings.HasPrefix(lower, "remove")
 }

@@ -9,6 +9,8 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity/cache"
 )
 
+const tokenCacheSupported = true
+
 // applyTokenCache enables persistent token cache backed by the OS credential store.
 func applyTokenCache(dst *azidentity.Cache) (bool, error) {
 	if persistentTokenCacheDisabled() {
@@ -22,15 +24,17 @@ func applyTokenCache(dst *azidentity.Cache) (bool, error) {
 	return true, nil
 }
 
-func clearTokenCache() error {
+// clearTokenCaches deletes the named OS-backed caches. It reports false when
+// this process may not touch them.
+func clearTokenCaches(names []string) (bool, error) {
 	if persistentTokenCacheDisabled() {
-		return nil
+		return false, nil
 	}
 	var errs []error
-	for _, name := range tokenCacheNamesForCleanup() {
+	for _, name := range names {
 		if err := clearPlatformTokenCache(name); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	return true, errors.Join(errs...)
 }

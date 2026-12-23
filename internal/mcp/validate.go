@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -20,6 +22,8 @@ type ValidationResult struct {
 type SchemaRegistry struct {
 	schemas map[string]*jsonschema.Schema
 	known   map[string]bool
+	// closed holds the arguments of each tool that accepts no others.
+	closed map[string]map[string]bool
 }
 
 // NewSchemaRegistry builds a registry from the tools returned by ListTools.
@@ -28,6 +32,7 @@ func NewSchemaRegistry(tools []ToolInfo) (*SchemaRegistry, error) {
 	reg := &SchemaRegistry{
 		schemas: make(map[string]*jsonschema.Schema, len(tools)),
 		known:   make(map[string]bool, len(tools)),
+		closed:  make(map[string]map[string]bool, len(tools)),
 	}
 	for _, t := range tools {
 		reg.known[t.Name] = true
@@ -57,6 +62,9 @@ func NewSchemaRegistry(tools []ToolInfo) (*SchemaRegistry, error) {
 		}
 
 		reg.schemas[t.Name] = sch
+		if declared, ok := closedArguments(inst); ok {
+			reg.closed[t.Name] = declared
+		}
 	}
 	return reg, nil
 }
@@ -82,20 +90,53 @@ func (r *SchemaRegistry) Validate(toolName string, args map[string]any) Validati
 		return ValidationResult{Valid: false, Errors: []string{fmt.Sprintf("normalizing args: %v", err)}}
 	}
 
-	err = sch.Validate(normalized)
-	if err == nil {
-		return ValidationResult{Valid: true}
+	var errs []string
+	if err := sch.Validate(normalized); err != nil {
+		if ve, ok := err.(*jsonschema.ValidationError); ok {
+			errs = flattenValidationErrors(ve)
+		} else {
+			errs = []string{err.Error()}
+		}
 	}
+	errs = append(errs, r.undeclaredArguments(toolName, args)...)
+	return ValidationResult{Valid: len(errs) == 0, Errors: errs}
+}
 
-	ve, ok := err.(*jsonschema.ValidationError)
+// closedArguments returns the arguments a tool's input schema declares, when
+// those are all it accepts. JSON Schema leaves an object open unless told
+// otherwise, but MCP servers reject an argument their tool does not take
+// ("Unknown argument: 'x' for tool 'Y'"), so only a schema that explicitly
+// allows more, or that composes others and may declare arguments there, is open.
+func closedArguments(schema any) (map[string]bool, bool) {
+	object, ok := schema.(map[string]any)
 	if !ok {
-		return ValidationResult{Valid: false, Errors: []string{err.Error()}}
+		return nil, false
 	}
+	for _, key := range []string{"additionalProperties", "patternProperties", "unevaluatedProperties", "allOf", "anyOf", "oneOf", "if", "$ref", "$dynamicRef"} {
+		if _, ok := object[key]; ok {
+			return nil, false // the schema itself says what else is allowed
+		}
+	}
+	properties, _ := object["properties"].(map[string]any)
+	declared := make(map[string]bool, len(properties))
+	for name := range properties {
+		declared[name] = true
+	}
+	return declared, true
+}
 
-	return ValidationResult{
-		Valid:  false,
-		Errors: flattenValidationErrors(ve),
+func (r *SchemaRegistry) undeclaredArguments(toolName string, args map[string]any) []string {
+	declared, ok := r.closed[toolName]
+	if !ok {
+		return nil
 	}
+	var errs []string
+	for _, name := range slices.Sorted(maps.Keys(args)) {
+		if !declared[name] {
+			errs = append(errs, fmt.Sprintf("/%s: tool %q does not take this argument", name, toolName))
+		}
+	}
+	return errs
 }
 
 // normalizeArgs converts Go-typed maps (with []string, []int, etc.) to

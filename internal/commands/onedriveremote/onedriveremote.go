@@ -8,9 +8,7 @@ import (
 )
 
 // odrEndpoint returns the agent365 endpoint for the OneDrive Remote MCP server.
-func odrEndpoint() string {
-	return config.Endpoint("onedrive-remote")
-}
+var odrService = config.MustService("onedrive-remote")
 
 // OneDriveRemoteCmd groups all personal OneDrive subcommands.
 type OneDriveRemoteCmd struct {
@@ -22,14 +20,13 @@ type OneDriveRemoteCmd struct {
 	Mkdir  ODRMkdirCmd  `cmd:"" help:"Create a folder"`
 	Write  ODRWriteCmd  `cmd:"" help:"Create a text file"`
 	Rename ODRRenameCmd `cmd:"" help:"Rename a file or folder"`
-	Mv     ODRMvCmd     `cmd:"" help:"Move a file"`
+	Mv     ODRMvCmd     `cmd:"" aliases:"move" help:"Move a file or folder, optionally renaming it"`
 	Rm     ODRRmCmd     `cmd:"" help:"Delete a file or folder"`
 	Share  ODRShareCmd  `cmd:"" help:"Share a file or folder"`
-	Label  ODRLabelCmd  `cmd:"" help:"Set sensitivity label"`
+	Label  ODRLabelCmd  `cmd:"" help:"Set or remove the sensitivity label on a file"`
 	Labels ODRLabelsCmd `cmd:"" help:"List available sensitivity labels"`
 	Upload ODRUploadCmd `cmd:"" help:"Upload a small local file"`
 	Cp     ODRCpCmd     `cmd:"" help:"Copy a file or folder (async)"`
-	Move   ODRMoveCmd   `cmd:"" help:"Move a file or folder, optionally renaming it (async)"`
 	Status ODRStatusCmd `cmd:"" help:"Check async operation status"`
 }
 
@@ -39,7 +36,7 @@ type OneDriveRemoteCmd struct {
 type ODRInfoCmd struct{}
 
 func (c *ODRInfoCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(odrEndpoint(), "getOnedrive", "get OneDrive info", map[string]any{})
+	data, err := ctx.Read(odrService, "getOnedrive", "get OneDrive info", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -52,7 +49,7 @@ func (c *ODRInfoCmd) Run(ctx *commands.Context) error {
 type ODRLsCmd struct{}
 
 func (c *ODRLsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(odrEndpoint(), "getFolderChildrenInMyOnedrive", "list folder", map[string]any{})
+	data, err := ctx.Read(odrService, "getFolderChildrenInMyOnedrive", "list folder", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -67,7 +64,7 @@ type ODRSearchCmd struct {
 }
 
 func (c *ODRSearchCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(odrEndpoint(), "findFileOrFolderInMyDrive", "search", map[string]any{
+	data, err := ctx.Read(odrService, "findFileOrFolderInMyDrive", "search", map[string]any{
 		"searchQuery": c.Query,
 	})
 	if err != nil {
@@ -80,25 +77,25 @@ func (c *ODRSearchCmd) Run(ctx *commands.Context) error {
 
 // ODRGetCmd gets file or folder metadata by ID or URL.
 type ODRGetCmd struct {
-	FileOrFolderID string `help:"File or folder ID" optional:""`
-	URL            string `help:"File or folder URL (alternative to ID)" optional:""`
+	FileOrFolderID commands.NonEmpty `help:"File or folder ID" optional:""`
+	URL            commands.NonEmpty `help:"File or folder URL (instead of an ID)" optional:""`
 }
 
 func (c *ODRGetCmd) Run(ctx *commands.Context) error {
 	var toolName string
 	args := map[string]any{}
-
-	if c.URL != "" {
+	switch {
+	case c.URL != "" && c.FileOrFolderID == "":
 		toolName = "getFileOrFolderMetadataByUrl"
-		args["fileOrFolderUrl"] = c.URL
-	} else {
+		args["fileOrFolderUrl"] = string(c.URL)
+	case c.FileOrFolderID != "" && c.URL == "":
 		toolName = "getFileOrFolderMetadataInMyOnedrive"
-		if c.FileOrFolderID != "" {
-			args["fileOrFolderId"] = c.FileOrFolderID
-		}
+		args["fileOrFolderId"] = string(c.FileOrFolderID)
+	default:
+		return fmt.Errorf("pass either --file-or-folder-id or --url")
 	}
 
-	data, err := ctx.CallToolData(odrEndpoint(), toolName, "get metadata", args)
+	data, err := ctx.Read(odrService, toolName, "get metadata", args)
 	if err != nil {
 		return err
 	}
@@ -118,7 +115,7 @@ func (c *ODRCatCmd) Run(ctx *commands.Context) error {
 	if c.Binary {
 		toolName = "readSmallBinaryFileFromMyOnedrive"
 	}
-	data, err := ctx.CallToolData(odrEndpoint(), toolName, "read file", map[string]any{
+	data, err := ctx.Read(odrService, toolName, "read file", map[string]any{
 		"fileId": c.FileID,
 	})
 	if err != nil {
@@ -139,22 +136,17 @@ func (c *ODRMkdirCmd) Run(ctx *commands.Context) error {
 		"folderName": c.FolderName,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(odrEndpoint(), "createFolderInMyOnedrive",
-			fmt.Sprintf("create folder %q", c.FolderName),
-			map[string]any{
-				"action":     "onedrive-remote.mkdir",
-				"folderName": c.FolderName,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(odrEndpoint(), "createFolderInMyOnedrive", "create folder", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Folder created", data)
+	return ctx.Execute(commands.Operation{
+		Service: odrService,
+		Tool:    "createFolderInMyOnedrive",
+		Args:    args,
+		Action:  "onedrive-remote.mkdir",
+		Summary: fmt.Sprintf("create folder %q", c.FolderName),
+		Preview: map[string]any{
+			"folderName": c.FolderName,
+		},
+		Done: "Folder created",
+	})
 }
 
 // --- createSmallTextFileInMyOnedrive ---
@@ -171,133 +163,78 @@ func (c *ODRWriteCmd) Run(ctx *commands.Context) error {
 		"contentText": c.ContentText,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(odrEndpoint(), "createSmallTextFileInMyOnedrive",
-			fmt.Sprintf("create file %q", c.Filename),
-			map[string]any{
-				"action":        "onedrive-remote.write",
-				"filename":      c.Filename,
-				"contentType":   "text/plain",
-				"contentLength": len(c.ContentText),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(odrEndpoint(), "createSmallTextFileInMyOnedrive", "create file", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("File created", data)
+	return ctx.Execute(commands.Operation{
+		Service: odrService,
+		Tool:    "createSmallTextFileInMyOnedrive",
+		Args:    args,
+		Action:  "onedrive-remote.write",
+		Summary: fmt.Sprintf("create file %q", c.Filename),
+		Preview: map[string]any{
+			"filename":      c.Filename,
+			"contentType":   "text/plain",
+			"contentLength": len(c.ContentText),
+		},
+		Done: "File created",
+	})
 }
 
 // --- renameFileOrFolderInMyOnedrive ---
 
 // ODRRenameCmd renames a file or folder in OneDrive.
 type ODRRenameCmd struct {
-	FileOrFolderID      string `arg:"" help:"File or folder ID"`
-	NewFileOrFolderName string `arg:"" help:"New name"`
-	Etag                string `arg:"" help:"ETag for concurrency control"`
+	FileOrFolderID      string            `arg:"" help:"File or folder ID"`
+	NewFileOrFolderName string            `arg:"" help:"New name"`
+	Etag                commands.NonEmpty `arg:"" help:"ETag for concurrency control"`
 }
 
 func (c *ODRRenameCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{
 		"fileOrFolderId":      c.FileOrFolderID,
 		"newFileOrFolderName": c.NewFileOrFolderName,
-		"etag":                c.Etag,
+		"etag":                string(c.Etag),
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(odrEndpoint(), "renameFileOrFolderInMyOnedrive",
-			fmt.Sprintf("rename %s to %q", c.FileOrFolderID, c.NewFileOrFolderName),
-			map[string]any{
-				"action":              "onedrive-remote.rename",
-				"fileOrFolderId":      c.FileOrFolderID,
-				"newFileOrFolderName": c.NewFileOrFolderName,
-				"etag":                c.Etag,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(odrEndpoint(), "renameFileOrFolderInMyOnedrive", "rename", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Renamed", data)
-}
-
-// --- moveSmallFileInMyOnedrive ---
-
-// ODRMvCmd moves a file in OneDrive.
-type ODRMvCmd struct {
-	FileID            string `arg:"" help:"File ID"`
-	NewParentFolderID string `arg:"" help:"Destination folder ID"`
-	Etag              string `arg:"" help:"ETag for concurrency control"`
-}
-
-func (c *ODRMvCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
-		"fileId":            c.FileID,
-		"newParentFolderId": c.NewParentFolderID,
-		"etag":              c.Etag,
-	}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(odrEndpoint(), "moveSmallFileInMyOnedrive",
-			fmt.Sprintf("move file %s to folder %s", c.FileID, c.NewParentFolderID),
-			map[string]any{
-				"action":            "onedrive-remote.mv",
-				"fileId":            c.FileID,
-				"newParentFolderId": c.NewParentFolderID,
-				"etag":              c.Etag,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(odrEndpoint(), "moveSmallFileInMyOnedrive", "move file", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("File moved", data)
+	return ctx.Execute(commands.Operation{
+		Service: odrService,
+		Tool:    "renameFileOrFolderInMyOnedrive",
+		Args:    args,
+		Action:  "onedrive-remote.rename",
+		Summary: fmt.Sprintf("rename %s to %q%s", c.FileOrFolderID, c.NewFileOrFolderName, commands.IfUnchanged(c.Etag)),
+		Preview: map[string]any{
+			"fileOrFolderId":      c.FileOrFolderID,
+			"newFileOrFolderName": c.NewFileOrFolderName,
+			"etag":                string(c.Etag),
+		},
+		Done: "Renamed",
+	})
 }
 
 // --- deleteFileOrFolderInMyOnedrive ---
 
 // ODRRmCmd deletes a file or folder from OneDrive.
 type ODRRmCmd struct {
-	FileOrFolderID string `arg:"" help:"File or folder ID"`
-	Etag           string `arg:"" help:"ETag for concurrency control"`
+	FileOrFolderID string            `arg:"" help:"File or folder ID"`
+	Etag           commands.NonEmpty `arg:"" help:"ETag for concurrency control"`
 }
 
 func (c *ODRRmCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{
 		"fileOrFolderId": c.FileOrFolderID,
-		"etag":           c.Etag,
+		"etag":           string(c.Etag),
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(odrEndpoint(), "deleteFileOrFolderInMyOnedrive",
-			fmt.Sprintf("delete %s", c.FileOrFolderID),
-			map[string]any{
-				"action":         "onedrive-remote.rm",
-				"fileOrFolderId": c.FileOrFolderID,
-				"etag":           c.Etag,
-			},
-			args,
-		)
-	}
-
-	if err := ctx.Confirm(fmt.Sprintf("delete %s", c.FileOrFolderID)); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(odrEndpoint(), "deleteFileOrFolderInMyOnedrive", "delete", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: odrService,
+		Tool:    "deleteFileOrFolderInMyOnedrive",
+		Args:    args,
+		Action:  "onedrive-remote.rm",
+		Summary: fmt.Sprintf("delete %s%s", c.FileOrFolderID, commands.IfUnchanged(c.Etag)),
+		Preview: map[string]any{
+			"fileOrFolderId": c.FileOrFolderID,
+			"etag":           string(c.Etag),
+		},
+		Done: "Deleted",
+	})
 }
 
 // --- shareFileOrFolderInMyOnedrive ---
@@ -306,7 +243,7 @@ func (c *ODRRmCmd) Run(ctx *commands.Context) error {
 type ODRShareCmd struct {
 	FileOrFolderID  string   `arg:"" help:"File or folder ID"`
 	RecipientEmails []string `arg:"" help:"Recipient email addresses"`
-	Roles           string   `help:"Sharing roles" required:""`
+	Roles           string   `help:"Access to grant: read or write" enum:"read,write" required:""`
 }
 
 func (c *ODRShareCmd) Run(ctx *commands.Context) error {
@@ -316,55 +253,34 @@ func (c *ODRShareCmd) Run(ctx *commands.Context) error {
 		"roles":           []string{c.Roles},
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(odrEndpoint(), "shareFileOrFolderInMyOnedrive",
-			fmt.Sprintf("share %s with %d recipient(s)", c.FileOrFolderID, len(c.RecipientEmails)),
-			map[string]any{
-				"action":         "onedrive-remote.share",
-				"fileOrFolderId": c.FileOrFolderID,
-				"recipientCount": len(c.RecipientEmails),
-				"roles":          c.Roles,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(odrEndpoint(), "shareFileOrFolderInMyOnedrive", "share", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Shared", data)
+	return ctx.Execute(commands.Operation{
+		Service: odrService,
+		Tool:    "shareFileOrFolderInMyOnedrive",
+		Args:    args,
+		Action:  "onedrive-remote.share",
+		Summary: fmt.Sprintf("share %s with %d recipient(s)", c.FileOrFolderID, len(c.RecipientEmails)),
+		Preview: map[string]any{
+			"fileOrFolderId": c.FileOrFolderID,
+			"recipientCount": len(c.RecipientEmails),
+			"roles":          c.Roles,
+		},
+		Done: "Shared",
+	})
 }
 
 // --- setSensitivityLabelOnFileInMyOnedrive ---
 
-// ODRLabelCmd sets a sensitivity label on a file in OneDrive.
+// ODRLabelCmd sets or removes the sensitivity label of a file.
 type ODRLabelCmd struct {
-	FileID             string `arg:"" help:"File ID"`
-	SensitivityLabelID string `arg:"" help:"Sensitivity label ID to apply"`
+	FileID               string `arg:"" help:"File ID"`
+	commands.LabelChange `embed:""`
 }
 
 func (c *ODRLabelCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
-		"fileId":             c.FileID,
-		"sensitivityLabelId": c.SensitivityLabelID,
-	}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(odrEndpoint(), "setSensitivityLabelOnFileInMyOnedrive",
-			fmt.Sprintf("set sensitivity label %s on file %s", c.SensitivityLabelID, c.FileID),
-			map[string]any{
-				"action":             "onedrive-remote.label",
-				"fileId":             c.FileID,
-				"sensitivityLabelId": c.SensitivityLabelID,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(odrEndpoint(), "setSensitivityLabelOnFileInMyOnedrive", "set label", args)
+	op, err := c.Operation(c.FileID)
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Sensitivity label set", data)
+	op.Service, op.Tool, op.Action = odrService, "setSensitivityLabelOnFileInMyOnedrive", "onedrive-remote.label"
+	return ctx.Execute(op)
 }

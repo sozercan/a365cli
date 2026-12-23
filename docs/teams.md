@@ -24,7 +24,7 @@ Manage Microsoft Teams — teams, channels, chats, and message search from the c
 | `teams channels post` | Post a message or file to a channel | `<team-id>` `<channel-id>` `[message]` `--file` or `--url` `--name` |
 | `teams channels reply` | Reply to a channel message | `<team-id>` `<channel-id>` `<message-id>` `<reply>` |
 | `teams channels members` | List members of a channel | `<team-id>` `<channel-id>` `--max` |
-| `teams channels add-member` | Add a member to a channel | `<team-id>` `<channel-id>` `<user-id>` |
+| `teams channels add-member` | Add a member to a private or shared channel | `<team-id>` `<channel-id>` `<user>` `--role` (member by default, or owner) |
 | `teams channels update-member` | Update a member's role | `<team-id>` `<channel-id>` `<membership-id>` `<role>` |
 | `teams channels replies` | List replies to a channel message | `<team-id>` `<channel-id>` `<message-id>` `--include` `--max` `--next-link` |
 | `teams channels files` | List files shared in a channel | `<team-id>` `<channel-id>` `--max` `--next-link` |
@@ -74,7 +74,7 @@ a365 teams channels reply TEAM_ID CHANNEL_ID MSG_ID "Nice work!"
 
 # Create a private channel and add a member
 a365 teams channels create-private TEAM_ID "Secret Project"
-a365 teams channels add-member TEAM_ID CHANNEL_ID USER_GUID
+a365 teams channels add-member TEAM_ID CHANNEL_ID alice@contoso.com
 
 # Start a 1:1 chat and send a message
 a365 teams chats create oneOnOne alice@contoso.com

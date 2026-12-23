@@ -2,6 +2,7 @@ package copilot
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -16,17 +17,38 @@ const copilotAvailableAgentsTool = "M365_Copilot_Get_Available_Agents"
 type CopilotAgentsCmd struct{}
 
 type agentInfo struct {
-	Name                string
-	Selector            string
-	TitleID             string
-	TitleName           string
-	Type                string
-	DeveloperName       string
-	Description         string
-	Version             string
-	AcquisitionState    string
-	SharedSelector      bool
-	SharedSelectorCount int
+	Name             string
+	Selector         string
+	TitleID          string
+	TitleName        string
+	Type             string
+	DeveloperName    string
+	Description      string
+	Version          string
+	AcquisitionState string
+	// SelectorUses counts the agents with this selector, including this one.
+	SelectorUses int
+}
+
+// agentStatus says whether chat can address an agent. It takes a selector that
+// no other agent has.
+type agentStatus string
+
+const (
+	agentTargetable agentStatus = "ok"
+	agentShared     agentStatus = "shared"
+	agentNoSelector agentStatus = "missing"
+)
+
+func (a agentInfo) status() agentStatus {
+	switch {
+	case a.Selector == "":
+		return agentNoSelector
+	case a.SelectorUses > 1:
+		return agentShared
+	default:
+		return agentTargetable
+	}
 }
 
 func (c *CopilotAgentsCmd) Run(ctx *commands.Context) error {
@@ -37,12 +59,12 @@ func (c *CopilotAgentsCmd) Run(ctx *commands.Context) error {
 	return ctx.Output.PrintList("agents", output.CopilotAgentColumns, agentRows(agents))
 }
 
-func copilotAgentsEndpoint() string {
-	return config.Endpoint("dasearch")
-}
+// agentsService lists the agents that Copilot chat can target. The Copilot
+// server itself has no such tool.
+var agentsService = config.MustService("dasearch")
 
 func fetchAvailableAgents(ctx *commands.Context) ([]agentInfo, error) {
-	data, err := ctx.CallToolData(copilotAgentsEndpoint(), copilotAvailableAgentsTool, "list Copilot agents", map[string]any{})
+	data, err := ctx.Read(agentsService, copilotAvailableAgentsTool, "list Copilot agents", map[string]any{})
 	if err != nil {
 		return nil, err
 	}
@@ -57,13 +79,13 @@ func normalizeAvailableAgents(data map[string]any) []agentInfo {
 	}
 
 	agents := make([]agentInfo, 0, len(rows))
-	seen := map[string]struct{}{}
+	seen := map[agentIdentity]struct{}{}
 	for _, row := range rows {
 		agent := normalizeAgentRow(row)
-		key := agentDedupeKey(agent)
-		if key == "" {
-			continue
+		if agent.Name == "" {
+			continue // the row has nothing to identify an agent by
 		}
+		key := agent.identity()
 		if _, ok := seen[key]; ok {
 			continue
 		}
@@ -71,21 +93,18 @@ func normalizeAvailableAgents(data map[string]any) []agentInfo {
 		agents = append(agents, agent)
 	}
 
-	selectorCounts := map[string]int{}
+	uses := map[string]int{}
 	for _, agent := range agents {
-		if agent.Selector != "" {
-			selectorCounts[agent.Selector]++
-		}
+		uses[agent.Selector]++
 	}
 	for i := range agents {
-		count := selectorCounts[agents[i].Selector]
-		agents[i].SharedSelectorCount = count
-		agents[i].SharedSelector = count > 1
+		if agents[i].Selector != "" {
+			agents[i].SelectorUses = uses[agents[i].Selector]
+		}
 	}
 
 	sort.Slice(agents, func(i, j int) bool {
-		left := strings.ToLower(agentSortKey(agents[i]))
-		right := strings.ToLower(agentSortKey(agents[j]))
+		left, right := strings.ToLower(agents[i].Name), strings.ToLower(agents[j].Name)
 		if left != right {
 			return left < right
 		}
@@ -95,6 +114,8 @@ func normalizeAvailableAgents(data map[string]any) []agentInfo {
 	return agents
 }
 
+// normalizeAgentRow reads a catalog row. The agent's name is empty only if the
+// row holds no name, selector, or title at all.
 func normalizeAgentRow(row map[string]any) agentInfo {
 	selector := strings.TrimSpace(stringValue(row, "selector"))
 	if selector == "" {
@@ -126,27 +147,17 @@ func normalizeAgentRow(row map[string]any) agentInfo {
 	}
 }
 
-func agentDedupeKey(agent agentInfo) string {
-	if agent.TitleID != "" {
-		return agent.TitleID
-	}
-	if agent.Name == "" && agent.Selector == "" {
-		return ""
-	}
-	return agent.Name + "\x00" + agent.Selector
-}
+// agentIdentity tells catalog rows apart. A title is a package that can hold
+// several agents, so it does not identify one: the selector does, within it.
+// Agents without a selector are told apart by name.
+type agentIdentity struct{ titleID, selector, name string }
 
-func agentSortKey(agent agentInfo) string {
-	if agent.Name != "" {
-		return agent.Name
+func (a agentInfo) identity() agentIdentity {
+	id := agentIdentity{titleID: a.TitleID, selector: a.Selector}
+	if a.TitleID == "" || a.Selector == "" {
+		id.name = a.Name
 	}
-	if agent.TitleName != "" {
-		return agent.TitleName
-	}
-	if agent.Selector != "" {
-		return agent.Selector
-	}
-	return agent.TitleID
+	return id
 }
 
 func stringValue(row map[string]any, key string) string {
@@ -164,17 +175,7 @@ func stringValue(row map[string]any, key string) string {
 func agentRows(agents []agentInfo) []map[string]any {
 	rows := make([]map[string]any, 0, len(agents))
 	for _, agent := range agents {
-		status := "ok"
-		targetable := true
-		switch {
-		case agent.Selector == "":
-			status = "missing"
-			targetable = false
-		case agent.SharedSelector:
-			status = "shared"
-			targetable = false
-		}
-
+		status := agent.status()
 		rows = append(rows, map[string]any{
 			"name":                agent.Name,
 			"selector":            agent.Selector,
@@ -186,17 +187,17 @@ func agentRows(agents []agentInfo) []map[string]any {
 			"description":         agent.Description,
 			"version":             agent.Version,
 			"acquisitionState":    agent.AcquisitionState,
-			"sharedSelector":      agent.SharedSelector,
-			"sharedSelectorCount": agent.SharedSelectorCount,
-			"targetable":          targetable,
-			"status":              status,
+			"sharedSelector":      status == agentShared,
+			"sharedSelectorCount": agent.SelectorUses,
+			"targetable":          status == agentTargetable,
+			"status":              string(status),
 		})
 	}
 	return rows
 }
 
-func resolveAgentForChat(ctx *commands.Context, value string) (string, error) {
-	query := strings.TrimSpace(value)
+func resolveAgentForChat(ctx *commands.Context, value commands.NonEmpty) (string, error) {
+	query := strings.TrimSpace(string(value))
 	if query == "" {
 		return "", nil
 	}
@@ -214,141 +215,38 @@ func resolveAgentForChat(ctx *commands.Context, value string) (string, error) {
 }
 
 func resolveAgent(agents []agentInfo, query string) (agentInfo, error) {
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return agentInfo{}, fmt.Errorf("agent name or id is required")
+	names := make([]commands.AgentName, len(agents))
+	for i, agent := range agents {
+		names[i] = commands.AgentName{ID: agent.Selector, Name: agent.Name, TitleID: agent.TitleID}
 	}
-
-	if matches := exactNameMatches(agents, query); len(matches) > 0 {
-		return resolveMatchedAgent(query, matches, agents)
-	}
-	if matches := exactCaseInsensitiveNameMatches(agents, query); len(matches) > 0 {
-		return resolveMatchedAgent(query, matches, agents)
-	}
-	if matches := exactSelectorMatches(agents, query); len(matches) > 0 {
-		agent := matches[0]
-		if err := validateResolvedAgent(query, agent, agents); err != nil {
-			return agentInfo{}, err
-		}
-		return agent, nil
-	}
-	if matches := exactTitleIDMatches(agents, query); len(matches) > 0 {
-		return resolveMatchedAgent(query, matches, agents)
-	}
-	if matches := selectorPrefixMatches(agents, query); len(matches) > 0 {
-		if len(matches) > 1 {
-			return agentInfo{}, ambiguousAgentError(query, matches)
-		}
-		agent := matches[0]
-		if err := validateResolvedAgent(query, agent, agents); err != nil {
-			return agentInfo{}, err
-		}
-		return agent, nil
-	}
-	if matches := titleIDPrefixMatches(agents, query); len(matches) > 0 {
-		return resolveMatchedAgent(query, matches, agents)
-	}
-
-	return agentInfo{}, unknownAgentError(query, agents)
-}
-
-func exactNameMatches(agents []agentInfo, query string) []agentInfo {
 	var matches []agentInfo
-	for _, agent := range agents {
-		if agent.Name == query {
-			matches = append(matches, agent)
-		}
+	sameSelector := true
+	for _, i := range commands.MatchAgents(names, query) {
+		matches = append(matches, agents[i])
+		sameSelector = sameSelector && agents[i].Selector == matches[0].Selector
 	}
-	return matches
-}
-
-func exactCaseInsensitiveNameMatches(agents []agentInfo, query string) []agentInfo {
-	var matches []agentInfo
-	for _, agent := range agents {
-		if strings.EqualFold(agent.Name, query) {
-			matches = append(matches, agent)
-		}
-	}
-	return matches
-}
-
-func exactSelectorMatches(agents []agentInfo, query string) []agentInfo {
-	var matches []agentInfo
-	for _, agent := range agents {
-		if agent.Selector == query {
-			matches = append(matches, agent)
-		}
-	}
-	return matches
-}
-
-func exactTitleIDMatches(agents []agentInfo, query string) []agentInfo {
-	var matches []agentInfo
-	for _, agent := range agents {
-		if agent.TitleID == query {
-			matches = append(matches, agent)
-		}
-	}
-	return matches
-}
-
-func selectorPrefixMatches(agents []agentInfo, query string) []agentInfo {
-	query = strings.ToLower(query)
-	seen := map[string]struct{}{}
-	matches := make([]agentInfo, 0)
-	for _, agent := range agents {
-		selector := strings.ToLower(agent.Selector)
-		if selector == "" || !strings.HasPrefix(selector, query) {
-			continue
-		}
-		if _, ok := seen[agent.Selector]; ok {
-			continue
-		}
-		seen[agent.Selector] = struct{}{}
-		matches = append(matches, agent)
-	}
-	return matches
-}
-
-func titleIDPrefixMatches(agents []agentInfo, query string) []agentInfo {
-	query = strings.ToLower(query)
-	var matches []agentInfo
-	for _, agent := range agents {
-		titleID := strings.ToLower(agent.TitleID)
-		if titleID == "" || !strings.HasPrefix(titleID, query) {
-			continue
-		}
-		matches = append(matches, agent)
-	}
-	return matches
-}
-
-func resolveMatchedAgent(query string, matches []agentInfo, catalog []agentInfo) (agentInfo, error) {
-	if len(matches) > 1 {
+	switch {
+	case len(matches) == 0:
+		return agentInfo{}, unknownAgentError(query, agents)
+	case len(matches) > 1 && (!sameSelector || matches[0].Selector == ""):
 		return agentInfo{}, ambiguousAgentError(query, matches)
 	}
-	if err := validateResolvedAgent(query, matches[0], catalog); err != nil {
-		return agentInfo{}, err
-	}
-	return matches[0], nil
-}
 
-func validateResolvedAgent(query string, agent agentInfo, catalog []agentInfo) error {
-	if agent.Selector == "" {
-		return fmt.Errorf("copilot agent %q does not expose a usable chat selector. Run 'a365 copilot agents' to inspect available selectors", query)
+	agent := matches[0]
+	switch agent.status() {
+	case agentNoSelector:
+		return agentInfo{}, fmt.Errorf("copilot agent %q does not expose a usable chat selector. Run 'a365 copilot agents' to inspect available selectors", query)
+	case agentShared:
+		shared := sharedSelectorAgents(agents, agent.Selector)
+		return agentInfo{}, fmt.Errorf(
+			"copilot agent %q resolves to shared selector %q, which is used by %d agents (%s). Individual targeting is not available for this selector; run 'a365 copilot agents' to inspect available selectors",
+			query,
+			agent.Selector,
+			len(shared),
+			joinAgentNames(shared, 6),
+		)
 	}
-	if !agent.SharedSelector {
-		return nil
-	}
-
-	shared := sharedSelectorAgents(catalog, agent.Selector)
-	return fmt.Errorf(
-		"copilot agent %q resolves to shared selector %q, which is used by %d agents (%s). Individual targeting is not available for this selector; run 'a365 copilot agents' to inspect available selectors",
-		query,
-		agent.Selector,
-		len(shared),
-		joinAgentNames(shared, 6),
-	)
+	return agent, nil
 }
 
 func ambiguousAgentError(query string, matches []agentInfo) error {
@@ -382,52 +280,24 @@ func sharedSelectorAgents(catalog []agentInfo, selector string) []agentInfo {
 }
 
 func joinAgentChoices(agents []agentInfo, limit int) string {
-	choices := make([]string, 0, len(agents))
-	seen := map[string]struct{}{}
-	for _, agent := range agents {
-		choice := formatAgentChoice(agent)
-		if choice == "" {
-			continue
-		}
-		if _, ok := seen[choice]; ok {
-			continue
-		}
-		seen[choice] = struct{}{}
-		choices = append(choices, choice)
-	}
-	sort.Slice(choices, func(i, j int) bool {
-		return strings.ToLower(choices[i]) < strings.ToLower(choices[j])
-	})
-	return joinLimited(choices, limit)
+	return joinDistinct(agents, formatAgentChoice, limit)
 }
 
 func joinAgentNames(agents []agentInfo, limit int) string {
-	names := make([]string, 0, len(agents))
-	seen := map[string]struct{}{}
+	return joinDistinct(agents, func(a agentInfo) string { return a.Name }, limit)
+}
+
+func joinDistinct(agents []agentInfo, label func(agentInfo) string, limit int) string {
+	labels := make([]string, 0, len(agents))
 	for _, agent := range agents {
-		name := agent.Name
-		if name == "" {
-			name = agent.TitleName
+		if l := label(agent); !slices.Contains(labels, l) {
+			labels = append(labels, l)
 		}
-		if name == "" {
-			name = agent.TitleID
-		}
-		if name == "" {
-			name = agent.Selector
-		}
-		if name == "" {
-			continue
-		}
-		if _, ok := seen[name]; ok {
-			continue
-		}
-		seen[name] = struct{}{}
-		names = append(names, name)
 	}
-	sort.Slice(names, func(i, j int) bool {
-		return strings.ToLower(names[i]) < strings.ToLower(names[j])
+	sort.Slice(labels, func(i, j int) bool {
+		return strings.ToLower(labels[i]) < strings.ToLower(labels[j])
 	})
-	return joinLimited(names, limit)
+	return joinLimited(labels, limit)
 }
 
 func joinLimited(values []string, limit int) string {
@@ -441,26 +311,14 @@ func joinLimited(values []string, limit int) string {
 }
 
 func formatAgentChoice(agent agentInfo) string {
-	name := agent.Name
-	if name == "" {
-		name = agent.TitleName
+	switch {
+	case agent.Selector == "" || agent.Selector == agent.Name:
+		return agent.Name
+	case agent.status() == agentShared:
+		return fmt.Sprintf("%s [%s, shared]", agent.Name, agent.Selector)
+	default:
+		return fmt.Sprintf("%s [%s]", agent.Name, agent.Selector)
 	}
-	if name == "" {
-		name = agent.TitleID
-	}
-	if name == "" {
-		name = agent.Selector
-	}
-	if name == "" {
-		return ""
-	}
-	if agent.Selector == "" || agent.Selector == name {
-		return name
-	}
-	if agent.SharedSelector {
-		return fmt.Sprintf("%s [%s, shared]", name, agent.Selector)
-	}
-	return fmt.Sprintf("%s [%s]", name, agent.Selector)
 }
 
 func suggestAgents(query string, agents []agentInfo, limit int) []string {
@@ -477,9 +335,6 @@ func suggestAgents(query string, agents []agentInfo, limit int) []string {
 	best := map[string]int{}
 	for _, agent := range agents {
 		label := formatAgentChoice(agent)
-		if label == "" {
-			continue
-		}
 		score := suggestionScore(query, agent)
 		if score == 0 {
 			continue
@@ -540,7 +395,7 @@ func suggestionScore(query string, agent agentInfo) int {
 	if best == 0 {
 		return 0
 	}
-	if agent.SharedSelector {
+	if agent.status() == agentShared {
 		best -= 1
 	} else {
 		best += 1

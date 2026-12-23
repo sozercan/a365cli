@@ -28,8 +28,15 @@ type CalendarCmd struct {
 	Attendance CalAttendanceCmd `cmd:"" help:"Get a Teams meeting attendance report"`
 }
 
-func calEndpoint() string {
-	return config.Endpoint("calendar")
+var calService = config.MustService("calendar")
+
+// listArgs asks for up to max events. Without it the server returns 150.
+func listArgs(max int) map[string]any {
+	args := map[string]any{}
+	if max > 0 {
+		args["top"] = max
+	}
+	return args
 }
 
 // CalListCmd lists upcoming events.
@@ -38,11 +45,11 @@ type CalListCmd struct {
 }
 
 func (c *CalListCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(calEndpoint(), "ListEvents", "list events", map[string]any{})
+	data, err := ctx.Read(calService, "ListEvents", "list events", listArgs(c.Max))
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintListFromData("events", output.CalendarColumns, data, c.Max, "events", "value")
+	return ctx.Output.PrintListFromData("events", output.CalendarColumns, data, c.Max)
 }
 
 // CalViewCmd lists events in a date range.
@@ -51,11 +58,11 @@ type CalViewCmd struct {
 }
 
 func (c *CalViewCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(calEndpoint(), "ListCalendarView", "list calendar view", map[string]any{})
+	data, err := ctx.Read(calService, "ListCalendarView", "list calendar view", listArgs(c.Max))
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintListFromData("events", output.CalendarColumns, data, c.Max, "events", "value")
+	return ctx.Output.PrintListFromData("events", output.CalendarColumns, data, c.Max)
 }
 
 // CalCreateCmd creates a calendar event.
@@ -65,7 +72,7 @@ type CalCreateCmd struct {
 	End       string   `help:"End time (ISO 8601)" required:""`
 	Attendees []string `help:"Attendee email addresses" name:"attendee" optional:""`
 	Body      string   `help:"Event body/description" optional:""`
-	IsOnline  bool     `help:"Add Teams meeting link" name:"teams" default:"false"`
+	IsOnline  *bool    `help:"Add a Teams meeting link, or --no-teams for none (default: the server's choice, which is to add one)" name:"teams" negatable:""`
 }
 
 func (c *CalCreateCmd) Run(ctx *commands.Context) error {
@@ -79,69 +86,53 @@ func (c *CalCreateCmd) Run(ctx *commands.Context) error {
 	if c.Body != "" {
 		args["bodyContent"] = c.Body
 	}
-	if c.IsOnline {
-		args["isOnlineMeeting"] = true
-	}
+	commands.SetGiven(args, "isOnlineMeeting", c.IsOnline)
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(calEndpoint(), "CreateEvent",
-			fmt.Sprintf("create calendar event from %s to %s", c.Start, c.End),
-			map[string]any{
-				"action":        "calendar.create",
-				"start":         c.Start,
-				"end":           c.End,
-				"subjectBytes":  len(c.Subject),
-				"bodyBytes":     len(c.Body),
-				"attendeeCount": len(c.Attendees),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(calEndpoint(), "CreateEvent", "create event", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Event created", data)
+	return ctx.Execute(commands.Operation{
+		Service: calService,
+		Tool:    "CreateEvent",
+		Args:    args,
+		Action:  "calendar.create",
+		Summary: fmt.Sprintf("create calendar event from %s to %s", c.Start, c.End),
+		Preview: map[string]any{
+			"start":         c.Start,
+			"end":           c.End,
+			"subjectBytes":  len(c.Subject),
+			"bodyBytes":     len(c.Body),
+			"attendeeCount": len(c.Attendees),
+		},
+		Done: "Event created",
+	})
 }
 
 // CalUpdateCmd updates a calendar event.
 type CalUpdateCmd struct {
-	ID      string `arg:"" help:"Event ID"`
-	Subject string `help:"New subject" optional:""`
-	Start   string `help:"New start time" optional:""`
-	End     string `help:"New end time" optional:""`
-	Body    string `help:"New body" optional:""`
+	ID      string            `arg:"" help:"Event ID"`
+	Subject *string           `help:"New subject (empty to clear it)" optional:""`
+	Start   commands.NonEmpty `help:"New start time" optional:""`
+	End     commands.NonEmpty `help:"New end time" optional:""`
+	Body    *string           `help:"New body (empty to clear it)" optional:""`
 }
 
 func (c *CalUpdateCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{"eventId": c.ID}
-	if c.Subject != "" {
-		args["subject"] = c.Subject
-	}
-	if c.Start != "" {
-		args["startDateTime"] = c.Start
-	}
-	if c.End != "" {
-		args["endDateTime"] = c.End
-	}
-	if c.Body != "" {
-		args["body"] = c.Body
-	}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(calEndpoint(), "UpdateEvent",
-			fmt.Sprintf("update event %s", c.ID),
-			map[string]any{"action": "calendar.update", "eventId": c.ID},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(calEndpoint(), "UpdateEvent", "update event", args)
+	args, err := commands.Changes(map[string]any{"eventId": c.ID}, func(args map[string]any) {
+		commands.SetGiven(args, "subject", c.Subject)
+		commands.SetNonEmpty(args, "startDateTime", c.Start)
+		commands.SetNonEmpty(args, "endDateTime", c.End)
+		commands.SetGiven(args, "body", c.Body)
+	}, "--subject, --start, --end, or --body")
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Event updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: calService,
+		Tool:    "UpdateEvent",
+		Args:    args,
+		Action:  "calendar.update",
+		Summary: fmt.Sprintf("update event %s", c.ID),
+		Preview: map[string]any{"eventId": c.ID},
+		Done:    "Event updated",
+	})
 }
 
 // CalDeleteCmd deletes a calendar event.
@@ -152,19 +143,15 @@ type CalDeleteCmd struct {
 func (c *CalDeleteCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"eventId": c.ID}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(calEndpoint(), "DeleteEventById", fmt.Sprintf("delete event %s", c.ID),
-			map[string]any{"action": "calendar.delete", "eventId": c.ID}, args)
-	}
-	if err := ctx.Confirm(fmt.Sprintf("delete event %s", c.ID)); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(calEndpoint(), "DeleteEventById", "delete event", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Event deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: calService,
+		Tool:    "DeleteEventById",
+		Args:    args,
+		Action:  "calendar.delete",
+		Summary: fmt.Sprintf("delete event %s", c.ID),
+		Preview: map[string]any{"eventId": c.ID},
+		Done:    "Event deleted",
+	})
 }
 
 // CalAcceptCmd accepts a meeting invite.
@@ -175,16 +162,15 @@ type CalAcceptCmd struct {
 func (c *CalAcceptCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"eventId": c.ID}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(calEndpoint(), "AcceptEvent", fmt.Sprintf("accept event %s", c.ID),
-			map[string]any{"action": "calendar.accept", "eventId": c.ID}, args)
-	}
-
-	data, err := ctx.CallToolData(calEndpoint(), "AcceptEvent", "accept", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Event accepted", data)
+	return ctx.Execute(commands.Operation{
+		Service: calService,
+		Tool:    "AcceptEvent",
+		Args:    args,
+		Action:  "calendar.accept",
+		Summary: fmt.Sprintf("accept event %s", c.ID),
+		Preview: map[string]any{"eventId": c.ID},
+		Done:    "Event accepted",
+	})
 }
 
 // CalTentativeCmd tentatively accepts a meeting.
@@ -195,16 +181,15 @@ type CalTentativeCmd struct {
 func (c *CalTentativeCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"eventId": c.ID}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(calEndpoint(), "TentativelyAcceptEvent", fmt.Sprintf("tentatively accept event %s", c.ID),
-			map[string]any{"action": "calendar.tentative", "eventId": c.ID}, args)
-	}
-
-	data, err := ctx.CallToolData(calEndpoint(), "TentativelyAcceptEvent", "tentative accept", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Event tentatively accepted", data)
+	return ctx.Execute(commands.Operation{
+		Service: calService,
+		Tool:    "TentativelyAcceptEvent",
+		Args:    args,
+		Action:  "calendar.tentative",
+		Summary: fmt.Sprintf("tentatively accept event %s", c.ID),
+		Preview: map[string]any{"eventId": c.ID},
+		Done:    "Event tentatively accepted",
+	})
 }
 
 // CalDeclineCmd declines a meeting.
@@ -215,16 +200,15 @@ type CalDeclineCmd struct {
 func (c *CalDeclineCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"eventId": c.ID}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(calEndpoint(), "DeclineEvent", fmt.Sprintf("decline event %s", c.ID),
-			map[string]any{"action": "calendar.decline", "eventId": c.ID}, args)
-	}
-
-	data, err := ctx.CallToolData(calEndpoint(), "DeclineEvent", "decline", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Event declined", data)
+	return ctx.Execute(commands.Operation{
+		Service: calService,
+		Tool:    "DeclineEvent",
+		Args:    args,
+		Action:  "calendar.decline",
+		Summary: fmt.Sprintf("decline event %s", c.ID),
+		Preview: map[string]any{"eventId": c.ID},
+		Done:    "Event declined",
+	})
 }
 
 // CalCancelCmd cancels a meeting you organized.
@@ -235,19 +219,15 @@ type CalCancelCmd struct {
 func (c *CalCancelCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"eventId": c.ID}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(calEndpoint(), "CancelEvent", fmt.Sprintf("cancel event %s", c.ID),
-			map[string]any{"action": "calendar.cancel", "eventId": c.ID}, args)
-	}
-	if err := ctx.Confirm(fmt.Sprintf("cancel event %s", c.ID)); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(calEndpoint(), "CancelEvent", "cancel", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Event cancelled", data)
+	return ctx.Execute(commands.Operation{
+		Service: calService,
+		Tool:    "CancelEvent",
+		Args:    args,
+		Action:  "calendar.cancel",
+		Summary: fmt.Sprintf("cancel event %s", c.ID),
+		Preview: map[string]any{"eventId": c.ID},
+		Done:    "Event cancelled",
+	})
 }
 
 // CalForwardCmd forwards a meeting invite.
@@ -263,30 +243,26 @@ func (c *CalForwardCmd) Run(ctx *commands.Context) error {
 		args["comment"] = c.Comment
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(calEndpoint(), "ForwardEvent", fmt.Sprintf("forward event %s to %d recipient(s)", c.ID, len(c.Recipients)),
-			map[string]any{
-				"action":         "calendar.forward",
-				"eventId":        c.ID,
-				"recipientCount": len(c.Recipients),
-				"commentBytes":   len(c.Comment),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(calEndpoint(), "ForwardEvent", "forward", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Event forwarded", data)
+	return ctx.Execute(commands.Operation{
+		Service: calService,
+		Tool:    "ForwardEvent",
+		Args:    args,
+		Action:  "calendar.forward",
+		Summary: fmt.Sprintf("forward event %s to %d recipient(s)", c.ID, len(c.Recipients)),
+		Preview: map[string]any{
+			"eventId":        c.ID,
+			"recipientCount": len(c.Recipients),
+			"commentBytes":   len(c.Comment),
+		},
+		Done: "Event forwarded",
+	})
 }
 
 // CalFreeBusyCmd finds available meeting times.
 type CalFreeBusyCmd struct{}
 
 func (c *CalFreeBusyCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(calEndpoint(), "FindMeetingTimes", "find meeting times", map[string]any{})
+	data, err := ctx.Read(calService, "FindMeetingTimes", "find meeting times", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -297,7 +273,7 @@ func (c *CalFreeBusyCmd) Run(ctx *commands.Context) error {
 type CalTimeZoneCmd struct{}
 
 func (c *CalTimeZoneCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(calEndpoint(), "GetUserDateAndTimeZoneSettings", "get timezone", map[string]any{})
+	data, err := ctx.Read(calService, "GetUserDateAndTimeZoneSettings", "get timezone", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -308,7 +284,7 @@ func (c *CalTimeZoneCmd) Run(ctx *commands.Context) error {
 type CalRoomsCmd struct{}
 
 func (c *CalRoomsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(calEndpoint(), "GetRooms", "get rooms", map[string]any{})
+	data, err := ctx.Read(calService, "GetRooms", "get rooms", map[string]any{})
 	if err != nil {
 		return err
 	}

@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/commands"
+	"github.com/sozercan/a365cli/internal/config"
 	"github.com/sozercan/a365cli/internal/output"
 	"github.com/sozercan/a365cli/internal/testutil"
 )
@@ -75,11 +78,11 @@ func setupCopilotChatTestContext(t *testing.T, onChat func(map[string]any)) (*co
 		}
 	}))
 	t.Cleanup(func() { server.Close() })
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
 
 	var buf bytes.Buffer
 	ctx := &commands.Context{
-		Ctx: context.Background(),
+		Ctx:     context.Background(),
+		Gateway: config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(context.Context) (string, error) {
 			return "test-token", nil
 		},
@@ -147,10 +150,10 @@ func TestCallCopilot_RetriesRetryableServiceError(t *testing.T) {
 		},
 	}, &toolCalls)
 	t.Cleanup(func() { server.Close() })
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
 
 	ctx := &commands.Context{
-		Ctx: context.Background(),
+		Ctx:     context.Background(),
+		Gateway: config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(context.Context) (string, error) {
 			return "test-token", nil
 		},
@@ -185,10 +188,10 @@ func TestCallCopilot_ReturnsRetryableServiceErrorAfterExhaustion(t *testing.T) {
 		},
 	}, &toolCalls)
 	t.Cleanup(func() { server.Close() })
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
 
 	ctx := &commands.Context{
-		Ctx: context.Background(),
+		Ctx:     context.Background(),
+		Gateway: config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(context.Context) (string, error) {
 			return "test-token", nil
 		},
@@ -225,10 +228,10 @@ func TestCallCopilot_ReturnsNonRetryableServiceErrorWithoutRetry(t *testing.T) {
 		},
 	}, &toolCalls)
 	t.Cleanup(func() { server.Close() })
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
 
 	ctx := &commands.Context{
-		Ctx: context.Background(),
+		Ctx:     context.Background(),
+		Gateway: config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(context.Context) (string, error) {
 			return "test-token", nil
 		},
@@ -361,23 +364,30 @@ func TestPrintCopilotResponse_ConversationPayload(t *testing.T) {
 	}
 }
 
-func TestNormalizeCopilotResponse(t *testing.T) {
-	data := normalizeCopilotResponse(map[string]any{
-		"id": "conv-123",
-		"messages": []any{
-			map[string]any{"text": "hello"},
-			map[string]any{"text": "Hello, Sertac"},
+func TestParseReply(t *testing.T) {
+	for name, tt := range map[string]struct {
+		data         map[string]any
+		text, convID string
+		extra        []string
+	}{
+		"answer": {
+			data: map[string]any{"message": "Hi", "conversationId": "conv-1", "references": []any{"doc"}},
+			text: "Hi", convID: "conv-1", extra: []string{"references"},
 		},
-	}, "conv-123")
-
-	if data["message"] != "Hello, Sertac" {
-		t.Fatalf("expected normalized message, got %v", data["message"])
-	}
-	if data["conversationId"] != "conv-123" {
-		t.Fatalf("expected normalized conversationId, got %v", data["conversationId"])
-	}
-	if _, ok := data["messages"]; ok {
-		t.Fatalf("expected normalized payload to hide raw messages, got %v", data["messages"])
+		"conversation": {
+			data: map[string]any{"id": "conv-1", "messages": []any{map[string]any{"text": "hello"}, map[string]any{"text": "Hi"}}, "attributions": []any{}},
+			text: "Hi", convID: "conv-1",
+		},
+		// An email in the references has a conversation of its own.
+		"reference with a conversation ID": {
+			data: map[string]any{"message": "Hi", "references": []any{map[string]any{"conversationId": "AAQkMail"}}},
+			text: "Hi", extra: []string{"references"},
+		},
+	} {
+		got := parseReply(tt.data)
+		if got.text != tt.text || got.conversationID != tt.convID || !slices.Equal(slices.Sorted(maps.Keys(got.extra)), tt.extra) {
+			t.Errorf("%s: parseReply() = %+v, want text %q, conversation %q, extra %v", name, got, tt.text, tt.convID, tt.extra)
+		}
 	}
 }
 
@@ -491,12 +501,12 @@ func TestRunInteractiveLoop_ReusesConversationID(t *testing.T) {
 		}
 	}))
 	t.Cleanup(func() { server.Close() })
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
 
 	var out bytes.Buffer
 	var prompt bytes.Buffer
 	ctx := &commands.Context{
-		Ctx: context.Background(),
+		Ctx:     context.Background(),
+		Gateway: config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(context.Context) (string, error) {
 			return "test-token", nil
 		},
@@ -571,12 +581,12 @@ func TestRunInteractiveLoop_ReturnsErrorOnEOFFailure(t *testing.T) {
 		})+"\n\n")
 	}))
 	t.Cleanup(func() { server.Close() })
-	t.Setenv("A365_ENDPOINT", server.URL+"/")
 
 	var out bytes.Buffer
 	var prompt bytes.Buffer
 	ctx := &commands.Context{
-		Ctx: context.Background(),
+		Ctx:     context.Background(),
+		Gateway: config.Gateway{ServersURL: server.URL},
 		TokenProvider: func(context.Context) (string, error) {
 			return "test-token", nil
 		},

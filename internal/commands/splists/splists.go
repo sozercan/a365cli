@@ -29,9 +29,7 @@ type SPListsCmd struct {
 	ShareList  SPLShareListCmd  `cmd:"" name:"share-list" help:"Share a list with people"`
 }
 
-func spListsEndpoint() string {
-	return config.Endpoint("sp-lists")
-}
+var spListsService = config.MustService("sp-lists")
 
 // --- Sites ---
 
@@ -42,7 +40,7 @@ type SPLSitesCmd struct {
 
 func (c *SPLSitesCmd) Run(ctx *commands.Context) error {
 	args := map[string]any{"search": c.Query}
-	data, err := ctx.CallToolData(spListsEndpoint(), "searchSitesByName", "search sites", args)
+	data, err := ctx.Read(spListsService, "searchSitesByName", "search sites", args)
 	if err != nil {
 		return err
 	}
@@ -58,7 +56,7 @@ type SPLSiteCmd struct {
 }
 
 func (c *SPLSiteCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(spListsEndpoint(), "getSiteByPath", "get site", map[string]any{
+	data, err := ctx.Read(spListsService, "getSiteByPath", "get site", map[string]any{
 		"hostname":           c.Hostname,
 		"serverRelativePath": c.ServerRelativePath,
 	})
@@ -76,7 +74,7 @@ type SPLSubsitesCmd struct {
 }
 
 func (c *SPLSubsitesCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(spListsEndpoint(), "listSubsites", "list subsites", map[string]any{
+	data, err := ctx.Read(spListsService, "listSubsites", "list subsites", map[string]any{
 		"siteId": c.SiteID,
 	})
 	if err != nil {
@@ -93,7 +91,7 @@ type SPLListsCmd struct {
 }
 
 func (c *SPLListsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(spListsEndpoint(), "listLists", "list lists", map[string]any{
+	data, err := ctx.Read(spListsService, "listLists", "list lists", map[string]any{
 		"siteId": c.SiteID,
 	})
 	if err != nil {
@@ -111,7 +109,7 @@ type SPLItemsCmd struct {
 }
 
 func (c *SPLItemsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(spListsEndpoint(), "listListItems", "list items", map[string]any{
+	data, err := ctx.Read(spListsService, "listListItems", "list items", map[string]any{
 		"siteId": c.SiteID,
 		"listId": c.ListID,
 	})
@@ -130,7 +128,7 @@ type SPLColumnsCmd struct {
 }
 
 func (c *SPLColumnsCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(spListsEndpoint(), "listListColumns", "list columns", map[string]any{
+	data, err := ctx.Read(spListsService, "listListColumns", "list columns", map[string]any{
 		"siteId": c.SiteID,
 		"listId": c.ListID,
 	})
@@ -162,24 +160,19 @@ func (c *SPLCreateCmd) Run(ctx *commands.Context) error {
 		},
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(spListsEndpoint(), "createList",
-			fmt.Sprintf("create list %q in site %s", c.DisplayName, c.SiteID),
-			map[string]any{
-				"action":      "sp-lists.create-list",
-				"siteId":      c.SiteID,
-				"displayName": c.DisplayName,
-				"template":    template,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(spListsEndpoint(), "createList", "create list", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("List created", data)
+	return ctx.Execute(commands.Operation{
+		Service: spListsService,
+		Tool:    "createList",
+		Args:    args,
+		Action:  "sp-lists.create-list",
+		Summary: fmt.Sprintf("create list %q in site %s", c.DisplayName, c.SiteID),
+		Preview: map[string]any{
+			"siteId":      c.SiteID,
+			"displayName": c.DisplayName,
+			"template":    template,
+		},
+		Done: "List created",
+	})
 }
 
 // --- AddColumn ---
@@ -228,26 +221,21 @@ func (c *SPLAddColumnCmd) Run(ctx *commands.Context) error {
 		c.ColumnType: settings,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(spListsEndpoint(), "createListColumn",
-			fmt.Sprintf("add column %q (type %s) to list %s in site %s", c.Name, c.ColumnType, c.ListID, c.SiteID),
-			map[string]any{
-				"action":      "sp-lists.add-column",
-				"siteId":      c.SiteID,
-				"listId":      c.ListID,
-				"name":        c.Name,
-				"columnType":  c.ColumnType,
-				"settingsSet": c.ColumnSettings != "",
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(spListsEndpoint(), "createListColumn", "add column", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Column added", data)
+	return ctx.Execute(commands.Operation{
+		Service: spListsService,
+		Tool:    "createListColumn",
+		Args:    args,
+		Action:  "sp-lists.add-column",
+		Summary: fmt.Sprintf("add column %q (type %s) to list %s in site %s", c.Name, c.ColumnType, c.ListID, c.SiteID),
+		Preview: map[string]any{
+			"siteId":      c.SiteID,
+			"listId":      c.ListID,
+			"name":        c.Name,
+			"columnType":  c.ColumnType,
+			"settingsSet": c.ColumnSettings != "",
+		},
+		Done: "Column added",
+	})
 }
 
 // --- AddItem ---
@@ -274,35 +262,30 @@ func (c *SPLAddItemCmd) Run(ctx *commands.Context) error {
 		"fields": fields,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(spListsEndpoint(), "createListItem",
-			fmt.Sprintf("add item to list %s in site %s", c.ListID, c.SiteID),
-			map[string]any{
-				"action":     "sp-lists.add-item",
-				"siteId":     c.SiteID,
-				"listId":     c.ListID,
-				"fieldCount": len(fields),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(spListsEndpoint(), "createListItem", "add item", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Item added", data)
+	return ctx.Execute(commands.Operation{
+		Service: spListsService,
+		Tool:    "createListItem",
+		Args:    args,
+		Action:  "sp-lists.add-item",
+		Summary: fmt.Sprintf("add item to list %s in site %s", c.ListID, c.SiteID),
+		Preview: map[string]any{
+			"siteId":     c.SiteID,
+			"listId":     c.ListID,
+			"fieldCount": len(fields),
+		},
+		Done: "Item added",
+	})
 }
 
 // --- UpdateItem ---
 
 // SPLUpdateItemCmd updates a list item's fields.
 type SPLUpdateItemCmd struct {
-	SiteID  string `arg:"" help:"Site ID"`
-	ListID  string `arg:"" help:"List ID"`
-	ItemID  string `arg:"" help:"Item ID"`
-	Fields  string `help:"Updated fields as a JSON object" required:""`
-	IfMatch string `help:"Optional ETag for concurrency control (use * to force the update)" optional:""`
+	SiteID  string            `arg:"" help:"Site ID"`
+	ListID  string            `arg:"" help:"List ID"`
+	ItemID  string            `arg:"" help:"Item ID"`
+	Fields  string            `help:"Updated fields as a JSON object" required:""`
+	IfMatch commands.NonEmpty `help:"Optional ETag for concurrency control (use * to force the update)" optional:""`
 }
 
 func (c *SPLUpdateItemCmd) Run(ctx *commands.Context) error {
@@ -324,80 +307,71 @@ func (c *SPLUpdateItemCmd) Run(ctx *commands.Context) error {
 		"itemId": c.ItemID,
 		"fields": fields,
 	}
-	if c.IfMatch != "" {
-		args["ifMatch"] = c.IfMatch
-	}
+	commands.SetNonEmpty(args, "ifMatch", c.IfMatch)
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(spListsEndpoint(), "updateListItem",
-			fmt.Sprintf("update item %s in list %s (site %s)", c.ItemID, c.ListID, c.SiteID),
-			map[string]any{
-				"action":     "sp-lists.update-item",
-				"siteId":     c.SiteID,
-				"listId":     c.ListID,
-				"itemId":     c.ItemID,
-				"fieldCount": len(fields),
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(spListsEndpoint(), "updateListItem", "update item", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Item updated", data)
+	return ctx.Execute(commands.Operation{
+		Service: spListsService,
+		Tool:    "updateListItem",
+		Args:    args,
+		Action:  "sp-lists.update-item",
+		Summary: fmt.Sprintf("update item %s in list %s (site %s)%s", c.ItemID, c.ListID, c.SiteID, commands.IfUnchanged(c.IfMatch)),
+		Preview: map[string]any{
+			"siteId":     c.SiteID,
+			"listId":     c.ListID,
+			"itemId":     c.ItemID,
+			"ifMatch":    string(c.IfMatch),
+			"fieldCount": len(fields),
+		},
+		Done: "Item updated",
+	})
 }
 
 // --- EditCol ---
 
 // SPLEditColCmd edits (updates) a list column.
 type SPLEditColCmd struct {
-	SiteID   string `arg:"" help:"Site ID"`
-	ListID   string `arg:"" help:"List ID"`
-	ColumnID string `arg:"" help:"Column ID"`
-	Name     string `help:"New user-facing display name" optional:""`
+	SiteID   string            `arg:"" help:"Site ID"`
+	ListID   string            `arg:"" help:"List ID"`
+	ColumnID string            `arg:"" help:"Column ID"`
+	Name     commands.NonEmpty `help:"New user-facing display name" optional:""`
 }
 
 func (c *SPLEditColCmd) Run(ctx *commands.Context) error {
-	args := map[string]any{
+	args, err := commands.Changes(map[string]any{
 		"siteId":   c.SiteID,
 		"listId":   c.ListID,
 		"columnId": c.ColumnID,
-	}
-	if c.Name != "" {
-		args["displayName"] = c.Name
-	}
-
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(spListsEndpoint(), "editListColumn",
-			fmt.Sprintf("edit column %s in list %s (site %s)", c.ColumnID, c.ListID, c.SiteID),
-			map[string]any{
-				"action":         "sp-lists.edit-column",
-				"siteId":         c.SiteID,
-				"listId":         c.ListID,
-				"columnId":       c.ColumnID,
-				"newDisplayName": c.Name,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(spListsEndpoint(), "editListColumn", "edit column", args)
+	}, func(args map[string]any) {
+		commands.SetNonEmpty(args, "displayName", c.Name)
+	}, "--name")
 	if err != nil {
 		return err
 	}
-	return ctx.Output.PrintMutation("Column updated", data)
+
+	return ctx.Execute(commands.Operation{
+		Service: spListsService,
+		Tool:    "editListColumn",
+		Args:    args,
+		Action:  "sp-lists.edit-column",
+		Summary: fmt.Sprintf("edit column %s in list %s (site %s)", c.ColumnID, c.ListID, c.SiteID),
+		Preview: map[string]any{
+			"siteId":         c.SiteID,
+			"listId":         c.ListID,
+			"columnId":       c.ColumnID,
+			"newDisplayName": string(c.Name),
+		},
+		Done: "Column updated",
+	})
 }
 
 // --- DeleteItem ---
 
 // SPLDeleteItemCmd deletes a list item. This is a destructive operation.
 type SPLDeleteItemCmd struct {
-	SiteID  string `arg:"" help:"Site ID"`
-	ListID  string `arg:"" help:"List ID"`
-	ItemID  string `arg:"" help:"Item ID"`
-	IfMatch string `help:"Optional ETag for concurrency control" optional:""`
+	SiteID  string            `arg:"" help:"Site ID"`
+	ListID  string            `arg:"" help:"List ID"`
+	ItemID  string            `arg:"" help:"Item ID"`
+	IfMatch commands.NonEmpty `help:"Optional ETag for concurrency control" optional:""`
 }
 
 func (c *SPLDeleteItemCmd) Run(ctx *commands.Context) error {
@@ -406,31 +380,22 @@ func (c *SPLDeleteItemCmd) Run(ctx *commands.Context) error {
 		"listId": c.ListID,
 		"itemId": c.ItemID,
 	}
-	if c.IfMatch != "" {
-		args["ifMatch"] = c.IfMatch
-	}
+	commands.SetNonEmpty(args, "ifMatch", c.IfMatch)
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(spListsEndpoint(), "deleteListItem",
-			fmt.Sprintf("delete item %s from list %s (site %s)", c.ItemID, c.ListID, c.SiteID),
-			map[string]any{
-				"action": "sp-lists.delete-item",
-				"siteId": c.SiteID,
-				"listId": c.ListID,
-				"itemId": c.ItemID,
-			},
-			args,
-		)
-	}
-	if err := ctx.Confirm(fmt.Sprintf("delete item %s from list %s", c.ItemID, c.ListID)); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(spListsEndpoint(), "deleteListItem", "delete item", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Item deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: spListsService,
+		Tool:    "deleteListItem",
+		Args:    args,
+		Action:  "sp-lists.delete-item",
+		Summary: fmt.Sprintf("delete item %s from list %s (site %s)%s", c.ItemID, c.ListID, c.SiteID, commands.IfUnchanged(c.IfMatch)),
+		Preview: map[string]any{
+			"siteId":  c.SiteID,
+			"listId":  c.ListID,
+			"itemId":  c.ItemID,
+			"ifMatch": string(c.IfMatch),
+		},
+		Done: "Item deleted",
+	})
 }
 
 // --- DeleteCol ---
@@ -449,25 +414,17 @@ func (c *SPLDeleteColCmd) Run(ctx *commands.Context) error {
 		"columnId": c.ColumnID,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(spListsEndpoint(), "deleteListColumn",
-			fmt.Sprintf("delete column %s from list %s (site %s)", c.ColumnID, c.ListID, c.SiteID),
-			map[string]any{
-				"action":   "sp-lists.delete-column",
-				"siteId":   c.SiteID,
-				"listId":   c.ListID,
-				"columnId": c.ColumnID,
-			},
-			args,
-		)
-	}
-	if err := ctx.Confirm(fmt.Sprintf("delete column %s from list %s", c.ColumnID, c.ListID)); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(spListsEndpoint(), "deleteListColumn", "delete column", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Column deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: spListsService,
+		Tool:    "deleteListColumn",
+		Args:    args,
+		Action:  "sp-lists.delete-column",
+		Summary: fmt.Sprintf("delete column %s from list %s (site %s)", c.ColumnID, c.ListID, c.SiteID),
+		Preview: map[string]any{
+			"siteId":   c.SiteID,
+			"listId":   c.ListID,
+			"columnId": c.ColumnID,
+		},
+		Done: "Column deleted",
+	})
 }

@@ -1,7 +1,10 @@
 package knowledge
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/sozercan/a365cli/internal/commands"
 	"github.com/sozercan/a365cli/internal/config"
@@ -16,9 +19,7 @@ type KnowledgeCmd struct {
 	Delete    KnowledgeDeleteCmd    `cmd:"" help:"Delete a federated knowledge configuration"`
 }
 
-func knowledgeEndpoint() string {
-	return config.Endpoint("knowledge")
-}
+var knowledgeService = config.MustService("knowledge")
 
 // KnowledgeQueryCmd queries federated knowledge.
 type KnowledgeQueryCmd struct {
@@ -27,7 +28,7 @@ type KnowledgeQueryCmd struct {
 }
 
 func (c *KnowledgeQueryCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(knowledgeEndpoint(), "query_federated_knowledge", "query", map[string]any{
+	data, err := ctx.Read(knowledgeService, "query_federated_knowledge", "query", map[string]any{
 		"consumerId": c.ConsumerID,
 		"query":      c.Query,
 	})
@@ -43,7 +44,7 @@ type KnowledgeListCmd struct {
 }
 
 func (c *KnowledgeListCmd) Run(ctx *commands.Context) error {
-	data, err := ctx.CallToolData(knowledgeEndpoint(), "retrieve_federated_knowledge", "list", map[string]any{
+	data, err := ctx.Read(knowledgeService, "retrieve_federated_knowledge", "list", map[string]any{
 		"consumerId": c.ConsumerID,
 	})
 	if err != nil {
@@ -58,36 +59,44 @@ type KnowledgeConfigureCmd struct {
 	SourceType  string `arg:"" help:"Source type"`
 	DisplayName string `arg:"" help:"Display name"`
 	Description string `arg:"" help:"Description"`
+	Config      string `help:"Source-specific configuration, as a JSON object" default:"{}"`
 }
 
 func (c *KnowledgeConfigureCmd) Run(ctx *commands.Context) error {
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(c.Config), &settings); err != nil || settings == nil {
+		return fmt.Errorf("--config must be a JSON object")
+	}
 	args := map[string]any{
 		"consumerId":      c.ConsumerID,
-		"knowledgeConfig": "{}",
+		"knowledgeConfig": c.Config,
 		"sourceType":      c.SourceType,
 		"displayName":     c.DisplayName,
 		"description":     c.Description,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(knowledgeEndpoint(), "configure_federated_knowledge",
-			"configure knowledge source",
-			map[string]any{
-				"action":           "knowledge.configure",
-				"consumerId":       c.ConsumerID,
-				"sourceType":       c.SourceType,
-				"display_name_len": len(c.DisplayName),
-				"description_len":  len(c.Description),
-			},
-			args,
-		)
-	}
+	return ctx.Execute(commands.Operation{
+		Service: knowledgeService,
+		Tool:    "configure_federated_knowledge",
+		Args:    args,
+		Action:  "knowledge.configure",
+		Summary: configureSummary(c.SourceType, len(settings)),
+		Preview: map[string]any{
+			"consumerId":       c.ConsumerID,
+			"sourceType":       c.SourceType,
+			"configKeys":       slices.Sorted(maps.Keys(settings)),
+			"display_name_len": len(c.DisplayName),
+			"description_len":  len(c.Description),
+		},
+		Done: "Knowledge source configured",
+	})
+}
 
-	data, err := ctx.CallToolData(knowledgeEndpoint(), "configure_federated_knowledge", "configure", args)
-	if err != nil {
-		return err
+func configureSummary(sourceType string, settings int) string {
+	if settings == 0 {
+		return fmt.Sprintf("configure a %s knowledge source with no --config settings", sourceType)
 	}
-	return ctx.Output.PrintMutation("Knowledge source configured", data)
+	return fmt.Sprintf("configure a %s knowledge source", sourceType)
 }
 
 // KnowledgeIngestCmd triggers ingestion.
@@ -102,23 +111,18 @@ func (c *KnowledgeIngestCmd) Run(ctx *commands.Context) error {
 		"searchConfigurationId": c.ConfigID,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(knowledgeEndpoint(), "ingest_federated_knowledge",
-			fmt.Sprintf("ingest knowledge config %s", c.ConfigID),
-			map[string]any{
-				"action":                "knowledge.ingest",
-				"consumerId":            c.ConsumerID,
-				"searchConfigurationId": c.ConfigID,
-			},
-			args,
-		)
-	}
-
-	data, err := ctx.CallToolData(knowledgeEndpoint(), "ingest_federated_knowledge", "ingest", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Ingestion triggered", data)
+	return ctx.Execute(commands.Operation{
+		Service: knowledgeService,
+		Tool:    "ingest_federated_knowledge",
+		Args:    args,
+		Action:  "knowledge.ingest",
+		Summary: fmt.Sprintf("ingest knowledge config %s", c.ConfigID),
+		Preview: map[string]any{
+			"consumerId":            c.ConsumerID,
+			"searchConfigurationId": c.ConfigID,
+		},
+		Done: "Ingestion triggered",
+	})
 }
 
 // KnowledgeDeleteCmd deletes a knowledge config.
@@ -133,25 +137,16 @@ func (c *KnowledgeDeleteCmd) Run(ctx *commands.Context) error {
 		"searchConfigurationId": c.ConfigID,
 	}
 
-	if ctx.DryRun {
-		return ctx.ValidateDryRun(knowledgeEndpoint(), "delete_federated_knowledge",
-			fmt.Sprintf("delete knowledge config %s", c.ConfigID),
-			map[string]any{
-				"action":                "knowledge.delete",
-				"consumerId":            c.ConsumerID,
-				"searchConfigurationId": c.ConfigID,
-			},
-			args,
-		)
-	}
-
-	if err := ctx.Confirm(fmt.Sprintf("delete knowledge config %s", c.ConfigID)); err != nil {
-		return err
-	}
-
-	data, err := ctx.CallToolData(knowledgeEndpoint(), "delete_federated_knowledge", "delete", args)
-	if err != nil {
-		return err
-	}
-	return ctx.Output.PrintMutation("Knowledge config deleted", data)
+	return ctx.Execute(commands.Operation{
+		Service: knowledgeService,
+		Tool:    "delete_federated_knowledge",
+		Args:    args,
+		Action:  "knowledge.delete",
+		Summary: fmt.Sprintf("delete knowledge config %s", c.ConfigID),
+		Preview: map[string]any{
+			"consumerId":            c.ConsumerID,
+			"searchConfigurationId": c.ConfigID,
+		},
+		Done: "Knowledge config deleted",
+	})
 }

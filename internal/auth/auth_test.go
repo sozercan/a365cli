@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
-	"github.com/sozercan/a365cli/internal/config"
 )
 
 func TestCredentialOptionsDisableAutomaticAuthentication(t *testing.T) {
@@ -68,16 +67,16 @@ func TestNewCredentialRejectsCorruptAuthRecord(t *testing.T) {
 		t.Fatalf("write auth record: %v", err)
 	}
 
-	_, err := NewCredential("00000000-0000-0000-0000-000000000000", "")
+	_, err := GatewayProfile("00000000-0000-0000-0000-000000000000").NewCredential("", CredentialOptions{})
 	if err == nil {
 		t.Fatal("expected corrupt auth record error")
 	}
-	if !strings.Contains(err.Error(), "load auth record") {
-		t.Fatalf("error = %q, want load auth record context", err)
+	if !strings.Contains(err.Error(), "a365 auth logout") {
+		t.Fatalf("error = %q, want a way out", err)
 	}
 }
 
-func TestCacheAuthenticationRecordReturnsPersistenceError(t *testing.T) {
+func TestSaveLoginReturnsPersistenceError(t *testing.T) {
 	homeFile := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(homeFile, []byte("file"), 0o600); err != nil {
 		t.Fatalf("write home sentinel: %v", err)
@@ -85,12 +84,8 @@ func TestCacheAuthenticationRecordReturnsPersistenceError(t *testing.T) {
 	t.Setenv("HOME", homeFile)
 	t.Setenv("USERPROFILE", homeFile)
 
-	err := cacheAuthenticationRecord(config.AuthRecordFile, &azidentity.AuthenticationRecord{})
-	if err == nil {
+	if err := GatewayProfile("").SaveLogin(&Login{}); err == nil {
 		t.Fatal("expected auth-record persistence error")
-	}
-	if !strings.Contains(err.Error(), "cache auth record") {
-		t.Fatalf("error = %q", err)
 	}
 }
 

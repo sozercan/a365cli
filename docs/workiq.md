@@ -37,7 +37,7 @@ Tenant policy blocks create, update, delete, and action requests by default; adm
 
 Paths are relative Microsoft Graph v1.0 paths. `--etag` sends `If-Match` with the entity's `@odata.etag` from your last read. `/me/`, `/users/`, and `/sites/` are allowed by default; tenant policy can change that. Collections default to 25 items (`$top` up to 100).
 
-`workiq chat` sends one question when given a message and otherwise opens an interactive prompt that keeps the conversation going between questions. It prints only the answer, with citations linked inline; `-o json` returns the full response, including `conversationId`, the sensitivity label, and references. `--agent` takes an agent name (or a unique prefix of one) or ID from `workiq agents`. A question that fails with a server error is sent once more. `chat` and `retrieve` report times in this machine's time zone (from `$TZ` or `/etc/localtime`) unless `--timezone` says otherwise; when it cannot be determined, as on Windows, Work IQ uses UTC.
+`workiq chat` sends one question when given a message and otherwise opens an interactive prompt that keeps the conversation going between questions. It prints only the answer, with citations linked inline; `-o json` returns the full response, including `conversationId`, the sensitivity label, and references. `--agent`, here and in `retrieve`, takes an agent name or ID from `workiq agents`, or a unique prefix of one. A question that fails with a server error is sent once more. `chat` and `retrieve` report times in this machine's time zone (from `$TZ` or `/etc/localtime`) unless `--timezone` says otherwise; when it cannot be determined, as on Windows, Work IQ uses UTC.
 
 ## Examples
 

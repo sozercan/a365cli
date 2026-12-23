@@ -25,7 +25,7 @@ func writeTempFile(t *testing.T, name, content string) string {
 // or message content in the dry-run preview.
 func TestSendCommandsSelectToolAndMatchServerSchemas(t *testing.T) {
 	file := writeTempFile(t, "notes.txt", "secret-file-body")
-	url := "https://contoso.sharepoint.com/sites/eng/Shared Documents/spec.docx"
+	const url = "https://contoso.sharepoint.com/sites/eng/Shared Documents/spec.docx"
 	tests := []struct {
 		name string
 		tool string
@@ -67,7 +67,7 @@ func TestSendCommandsSelectToolAndMatchServerSchemas(t *testing.T) {
 
 func TestSendCommandsRejectInvalidCombinations(t *testing.T) {
 	file := writeTempFile(t, "a.txt", "x")
-	url := "https://contoso.sharepoint.com/a"
+	const url = "https://contoso.sharepoint.com/a"
 	ctx, _ := testutil.SetupTestServer(t, nil)
 	for name, cmd := range map[string]interface{ Run(*commands.Context) error }{
 		"chat: nothing to send":      &ChatsSendCmd{ChatID: "c"},
@@ -97,12 +97,12 @@ func oversizedFile(t *testing.T) string {
 	return path
 }
 
-func TestAddFileArgsUpload(t *testing.T) {
-	args := map[string]any{}
-	if _, err := addFileArgs(args, Attachment{File: writeTempFile(t, "a.txt", "x")}, "caption"); err != nil {
+func TestMessageOperationUpload(t *testing.T) {
+	op, err := messageOperation(chatMessages, "caption", Attachment{File: writeTempFile(t, "a.txt", "x")})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if args["fileName"] != "a.txt" || args["fileContentBase64"] != "eA==" || args["message"] != "caption" {
-		t.Errorf("upload args = %v", args)
+	if op.Args["fileName"] != "a.txt" || op.Args["fileContentBase64"] != "eA==" || op.Args["message"] != "caption" {
+		t.Errorf("upload args = %v", op.Args)
 	}
 }
