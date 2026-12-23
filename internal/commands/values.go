@@ -71,6 +71,7 @@ type jsonObject struct{ properties object }
 
 // UnmarshalText rejects anything else while the command line is parsed.
 func (o *jsonObject) UnmarshalText(text []byte) error {
+	o.properties = nil // else an option given twice would mix both values
 	if err := json.Unmarshal(text, &o.properties); err != nil {
 		return fmt.Errorf("invalid JSON: %w", err)
 	}

@@ -523,6 +523,15 @@ func TestEmptyValuesClearFields(t *testing.T) {
 	}
 }
 
+// An option given twice takes the last value, not a mix of both.
+func TestLastValueWins(t *testing.T) {
+	line := []string{"sp-lists", "update-item", "site", "list", "item", "--fields", `{"a":1}`, "--fields", `{"b":2}`}
+	calls, _, err := newContractServer(t).run(t, line, func(*commands.Context) {})
+	if err != nil || len(calls) != 1 || fmt.Sprint(calls[0].Args["fields"]) != "map[b:2]" {
+		t.Errorf("err = %v, calls = %v; want only the last --fields", err, calls)
+	}
+}
+
 // Where the server's default is not what the command says it does, the
 // command states its choice.
 func TestServerDefaultsAreStated(t *testing.T) {
