@@ -389,3 +389,21 @@ func TestReplyReportsWhatHappened(t *testing.T) {
 		}
 	}
 }
+
+// --max follows pages, but a query that sets $top asked for that many.
+func TestMailSearchPaging(t *testing.T) {
+	// The server answers every request alike: one message and the same link.
+	ctx, buf := testutil.SetupTestServer(t, map[string]string{
+		"SearchMessagesQueryParameters": `{"value":[{"id":"m"}],"@odata.nextLink":"next"}`,
+	})
+	if err := (&MailSearchCmd{Query: "budget", Max: 3}).Run(ctx); err == nil || !strings.Contains(err.Error(), "does not end") {
+		t.Errorf("phrase: err = %v, want the repeated page noticed", err)
+	}
+	if err := (&MailSearchCmd{Query: "?$top=1", Max: 3}).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var result struct{ Messages []any }
+	if err := json.Unmarshal(buf.Bytes(), &result); err != nil || len(result.Messages) != 1 {
+		t.Errorf("$top=1: %d messages (err %v), want 1", len(result.Messages), err)
+	}
+}

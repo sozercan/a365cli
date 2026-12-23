@@ -44,9 +44,14 @@ type MailSearchCmd struct {
 }
 
 func (c *MailSearchCmd) Run(ctx *commands.Context) error {
+	query := searchParameters(c.Query)
+	paging := commands.Paging{CursorArg: "nextLink"}
+	if strings.Contains(query, "$top=") {
+		paging = commands.Paging{} // the query itself says how many to get
+	}
 	page, err := ctx.ReadList(mailService, "SearchMessagesQueryParameters", "search", map[string]any{
-		"queryParameters": searchParameters(c.Query),
-	}, "messages", commands.Paging{CursorArg: "nextLink"}, c.Max)
+		"queryParameters": query,
+	}, "messages", paging, c.Max)
 	if err != nil {
 		return err
 	}
