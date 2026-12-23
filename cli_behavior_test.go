@@ -216,6 +216,8 @@ func TestBashCompletion(t *testing.T) {
 		"--output json teams ch":         "channels chats",
 		"-o json --verbose teams ch":     "channels chats",
 		"teams --tenant-id x chats del":  "delete delete-message",
+		"cal acc":                        "accept",
+		"odr mo":                         "move",
 		"completion f":                   "fish",
 		"teams chats get 19:abc --dry":   "--dry-run",
 		"teams chats create group --dry": "--dry-run",

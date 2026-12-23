@@ -342,20 +342,22 @@ func parseSSE(r io.Reader, id int) (*jsonRPCResponse, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 1<<20), 10<<20)
 	var event []byte
-	for scanner.Scan() {
-		data, isData := bytes.CutPrefix(scanner.Bytes(), []byte("data:"))
-		if len(scanner.Bytes()) == 0 {
-			event = nil // a blank line ends an event; other fields do not
-		}
-		if !isData {
+	for more := true; more; {
+		more = scanner.Scan()
+		line := scanner.Bytes()
+		if data, isData := bytes.CutPrefix(line, []byte("data:")); isData {
+			event = append(append(event, data...), '\n')
 			continue
 		}
-		// An event can take several lines, and is complete once it is JSON.
-		event = append(append(event, data...), '\n')
+		if len(line) > 0 {
+			continue // another field of the event, or a comment
+		}
+		// A blank line, or the end of the stream, ends the event.
 		resp := &jsonRPCResponse{}
 		if json.Unmarshal(event, resp) == nil && resp.ID == id && (resp.Result != nil || resp.Error != nil) {
 			return resp, nil //nolint:nilerr // the error is nil here; others are of events to skip
 		}
+		event = nil
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read SSE: %w", err)

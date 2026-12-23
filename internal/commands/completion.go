@@ -132,9 +132,12 @@ func completions(node *kong.Node, command string) []completion {
 	here := completion{command: command}
 	var below []completion
 	for _, child := range node.Children {
-		if !child.Hidden {
-			here.candidates = append(here.candidates, candidate{child.Name, child.Help})
-			below = append(below, completions(child, strings.TrimSpace(command+" "+child.Name))...)
+		if child.Hidden {
+			continue
+		}
+		for _, name := range append([]string{child.Name}, child.Aliases...) {
+			here.candidates = append(here.candidates, candidate{name, child.Help})
+			below = append(below, completions(child, strings.TrimSpace(command+" "+name))...)
 		}
 	}
 	if len(node.Positional) > 0 && node.Positional[0].Enum != "" {
