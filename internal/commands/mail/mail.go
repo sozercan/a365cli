@@ -46,7 +46,7 @@ type MailSearchCmd struct {
 func (c *MailSearchCmd) Run(ctx *commands.Context) error {
 	query := searchParameters(c.Query)
 	paging := commands.Paging{CursorArg: "nextLink"}
-	if strings.Contains(query, "$top=") {
+	if topParameter.MatchString(query) {
 		paging = commands.Paging{} // the query itself says how many to get
 	}
 	page, err := ctx.ReadList(mailService, "SearchMessagesQueryParameters", "search", map[string]any{
@@ -61,6 +61,10 @@ func (c *MailSearchCmd) Run(ctx *commands.Context) error {
 // odataParameter matches the start of a raw OData query, with or without its
 // leading "?". A bare "$" is not enough: "$500 invoice" is a phrase.
 var odataParameter = regexp.MustCompile(`(?i)^(\?|\$(count|expand|filter|orderby|search|select|skip|skiptoken|top)=)`)
+
+// topParameter matches $top given as a parameter, not as text in a phrase:
+// there the "&" that would introduce it is escaped.
+var topParameter = regexp.MustCompile(`(?i)(^\?|&)(\$|%24)top=`)
 
 // phraseEscaper quotes a phrase inside $search="..." and keeps it from being
 // read as further query parameters.

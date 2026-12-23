@@ -51,7 +51,7 @@ func (c *Context) Execute(op Operation) error {
 // operation was only previewed.
 func (c *Context) Perform(op Operation) (data map[string]any, performed bool, err error) {
 	// A missing sign-in is reported before asking about anything.
-	client, err := c.newClient(op.Service)
+	client, err := c.client(op.Service)
 	if err != nil {
 		return nil, false, err
 	}
@@ -74,7 +74,7 @@ func (c *Context) Read(service config.Service, tool, label string, args map[stri
 	if EffectOf(service, tool, args) != EffectRead {
 		return nil, fmt.Errorf("%s: %s tool %s is not classified as read-only; run it as an Operation", label, service.Name, tool)
 	}
-	client, err := c.newClient(service)
+	client, err := c.client(service)
 	if err != nil {
 		return nil, err
 	}

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/config"
@@ -472,6 +474,43 @@ func TestReadListFollowsPages(t *testing.T) {
 		if len(args) != 1 {
 			t.Errorf("limit %d: the caller's arguments were changed to %v", tt.limit, args)
 		}
+	}
+}
+
+// The pages of a list share a connection and one handshake.
+func TestReadListReusesConnection(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var connections, handshakes, calls atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req mcp.JSONRPCRequest
+		json.NewDecoder(r.Body).Decode(&req) //nolint:errcheck
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "initialize" {
+			handshakes.Add(1)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{}}`+"\n", req.ID)
+			return
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"structuredContent":{"messages":[{"id":"m"}],"nextLink":"%d"}}}`+"\n", req.ID, calls.Add(1))
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	ctx := &Context{
+		Ctx:           context.Background(),
+		Gateway:       config.Gateway{ServersURL: server.URL},
+		TokenProvider: func(context.Context) (string, error) { return "test-token", nil },
+	}
+	page, err := ctx.ReadList(config.MustService("mail"), "SearchMessagesQueryParameters", "search", nil, "messages", Paging{CursorArg: "nextLink"}, 10)
+	if err != nil || len(page.Rows) != 10 {
+		t.Fatalf("rows = %d, err = %v", len(page.Rows), err)
+	}
+	if connections.Load() != 1 || handshakes.Load() != 1 {
+		t.Errorf("%d connections and %d handshakes for 10 pages, want one of each", connections.Load(), handshakes.Load())
 	}
 }
 

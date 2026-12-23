@@ -22,57 +22,59 @@ func (c *SearchCmd) Run(ctx *commands.Context) error {
 	if limit <= 0 {
 		limit = maxSearchPage
 	}
-	rows := []map[string]any{}
-	for len(rows) < limit {
-		size := min(limit-len(rows), maxSearchPage)
+	list := output.Page{Rows: []map[string]any{}}
+	for {
+		size := min(limit-len(list.Rows), maxSearchPage)
 		args := map[string]any{"queryString": c.Query, "size": size}
-		if len(rows) > 0 {
-			args["from"] = len(rows)
+		if len(list.Rows) > 0 {
+			args["from"] = len(list.Rows)
 		}
 		data, err := ctx.Read(teamsService, "SearchTeamMessagesQueryParameters", "search", args)
 		if err != nil {
 			return err
 		}
-		hits, ok := searchHits(data)
+		page, ok := searchHits(data)
 		if !ok {
-			if len(rows) > 0 {
-				return fmt.Errorf("search: unexpected response after %d results", len(rows))
+			if len(list.Rows) > 0 {
+				return fmt.Errorf("search: unexpected response after %d results", len(list.Rows))
 			}
 			return ctx.Output.PrintItem(data)
 		}
-		rows = append(rows, hits...)
-		if len(hits) < size {
-			break
+		list.Rows, list.Truncated = append(list.Rows, page.Rows...), page.Truncated
+		if len(list.Rows) >= limit || len(page.Rows) == 0 || (len(page.Rows) < size && !page.Truncated) {
+			return ctx.Output.PrintPage("results", output.SearchColumns, list.Limit(limit))
 		}
 	}
-	return ctx.Output.PrintList("results", output.SearchColumns, rows[:min(len(rows), limit)])
 }
 
 // searchHits returns the messages in a search response, which is either flat
 // ({hits: [...]}) or a Graph Search response ({results: [{hitsContainers:
-// [{hits: [...]}]}]}). ok is false when it is neither; a search that matched
-// nothing is ok, with no messages.
-func searchHits(data map[string]any) (messages []map[string]any, ok bool) {
-	if hits := output.ToRows(data, "hits"); hits != nil {
-		return flattenHits(hits), true
+// [{hits: [...], moreResultsAvailable}]}]}). ok is false when it is neither; a
+// search that matched nothing is ok, with no messages.
+func searchHits(data map[string]any) (page output.Page, ok bool) {
+	add := func(holder map[string]any) {
+		page.Rows = append(page.Rows, flattenHits(output.ToRows(holder, "hits"))...)
+		if more, _ := holder["moreResultsAvailable"].(bool); more {
+			page.Truncated = true
+		}
+	}
+	if output.ToRows(data, "hits") != nil {
+		add(data)
+		return page, true
 	}
 	results := output.ToRows(data, "results")
 	if results == nil {
-		return nil, false
+		return page, false
 	}
 	for _, result := range results {
-		containers, isGraph := result["hitsContainers"]
-		if !isGraph {
-			return nil, false
-		}
-		if containers == nil {
-			continue
+		if _, isGraph := result["hitsContainers"]; !isGraph {
+			return output.Page{}, false
 		}
 		for _, container := range output.ToRows(result, "hitsContainers") {
-			messages = append(messages, flattenHits(output.ToRows(container, "hits"))...)
+			add(container)
 		}
 	}
-	return messages, true
+	return page, true
 }
 
 // flattenHits turns search hits into messages: each hit wraps its message in

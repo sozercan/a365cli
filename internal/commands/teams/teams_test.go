@@ -478,12 +478,29 @@ func TestSearchHits(t *testing.T) {
 		if err := json.Unmarshal([]byte(tt.response), &data); err != nil {
 			t.Fatal(err)
 		}
-		messages, ok := searchHits(data)
+		page, ok := searchHits(data)
+		messages := page.Rows
 		if len(messages) != tt.want || ok != tt.wantOK {
 			t.Errorf("%s: %v, %v; want %d messages, %v", name, messages, ok, tt.want, tt.wantOK)
 		}
 		if len(messages) > 0 && (messages[0]["id"] != "m1" || messages[0]["summary"] != "match") {
 			t.Errorf("%s: message = %v, want the resource with its summary", name, messages[0])
+		}
+	}
+}
+
+// A search cut by --max must not look like one that found everything.
+func TestSearchCmd_SaysThereIsMore(t *testing.T) {
+	for more, want := range map[string]bool{"true": true, "false": false} {
+		ctx, buf, cleanup := setupTestServer(t, map[string]string{
+			"SearchTeamMessagesQueryParameters": `{"results":[{"hitsContainers":[{"hits":[{"resource":{"id":"m1"}}],"moreResultsAvailable":` + more + `}]}]}`,
+		})
+		defer cleanup()
+		if err := (&SearchCmd{Query: "x", Size: 1}).Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(buf.String(), `"more": true`); got != want {
+			t.Errorf("moreResultsAvailable %s: output = %s, want more = %v", more, buf.String(), want)
 		}
 	}
 }

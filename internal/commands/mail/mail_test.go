@@ -367,6 +367,21 @@ func TestSearchParameters(t *testing.T) {
 	}
 }
 
+func TestTopParameter(t *testing.T) {
+	for query, want := range map[string]bool{
+		"?$top=5":                         true,
+		"$top=5":                          true,
+		"?$filter=isRead eq false&$Top=5": true,
+		"documentation for $top= queries": false,
+		"what does ?$top=5 do":            false,
+		"a&$top=5":                        false,
+	} {
+		if got := topParameter.MatchString(searchParameters(query)); got != want {
+			t.Errorf("%q: has a $top parameter = %v, want %v", query, got, want)
+		}
+	}
+}
+
 // The user must be able to tell a sent reply from a saved draft.
 func TestReplyReportsWhatHappened(t *testing.T) {
 	for _, tt := range []struct {

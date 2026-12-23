@@ -144,19 +144,20 @@ type Page struct {
 	// Next is the cursor for the rows after these, empty if there are none or
 	// the server gave no cursor.
 	Next string
+	// Truncated reports that the list goes on although there is no cursor.
+	Truncated bool
 
-	cut  bool           // rows were dropped to respect a limit
 	data map[string]any // the whole response
 }
 
 // More reports whether the list goes on after Rows.
-func (p Page) More() bool { return p.cut || p.Next != "" }
+func (p Page) More() bool { return p.Truncated || p.Next != "" }
 
 // Limit keeps the first max rows (0 keeps all). The cursor is dropped with the
 // rows before it: continuing from it would skip them.
 func (p Page) Limit(max int) Page {
 	if max > 0 && len(p.Rows) > max {
-		p.Rows, p.Next, p.cut = p.Rows[:max], "", true
+		p.Rows, p.Next, p.Truncated = p.Rows[:max], "", true
 	}
 	return p
 }

@@ -37,11 +37,14 @@ type Context struct {
 	DryRun  bool // Preview write operations without executing
 
 	signIn sync.Mutex // guards building the token providers
+
+	clientsMu sync.Mutex
+	clients   map[string]*mcp.Client // by service name
 }
 
 // Connect opens an MCP session with a service.
 func (c *Context) Connect(service config.Service) (*mcp.Client, error) {
-	client, err := c.newClient(service)
+	client, err := c.client(service)
 	if err != nil {
 		return nil, err
 	}
@@ -51,9 +54,10 @@ func (c *Context) Connect(service config.Service) (*mcp.Client, error) {
 	return client, nil
 }
 
-// newClient creates an MCP client for a service with the sign-in, endpoint, and
-// timeout the service calls for. It sends nothing.
-func (c *Context) newClient(service config.Service) (*mcp.Client, error) {
+// client returns the MCP client for a service, with the sign-in, endpoint, and
+// timeout the service calls for. A command's calls to a service share one, and
+// so its connections and session. It sends nothing.
+func (c *Context) client(service config.Service) (*mcp.Client, error) {
 	tokens, err := c.tokens(service)
 	if err != nil {
 		return nil, err
@@ -62,12 +66,21 @@ func (c *Context) newClient(service config.Service) (*mcp.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.clientsMu.Lock()
+	defer c.clientsMu.Unlock()
+	if client, ok := c.clients[service.Name]; ok {
+		return client, nil
+	}
 	client := mcp.NewClient(endpoint, tokens, service.ResponseHeaderTimeout())
 	if c.Verbose {
 		client.SetVerbose(func(format string, args ...any) {
 			fmt.Fprintf(os.Stderr, format+"\n", args...)
 		})
 	}
+	if c.clients == nil {
+		c.clients = map[string]*mcp.Client{}
+	}
+	c.clients[service.Name] = client
 	return client, nil
 }
 

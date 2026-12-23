@@ -35,6 +35,7 @@ type Client struct {
 	httpClient            *http.Client
 	responseHeaderTimeout time.Duration
 	sessionID             string
+	initialized           bool
 	nextID                atomic.Int64
 	verbose               VerboseLogger
 	maxRetries            int
@@ -52,6 +53,7 @@ func NewClient(endpoint string, tokenProvider TokenProvider, responseHeaderTimeo
 			Transport: &http.Transport{
 				DialContext:           (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
 				TLSHandshakeTimeout:   10 * time.Second,
+				IdleConnTimeout:       30 * time.Second,
 				ResponseHeaderTimeout: responseHeaderTimeout,
 			},
 			CheckRedirect: func(_ *http.Request, via []*http.Request) error {
@@ -103,11 +105,16 @@ func (c *Client) nextRequestID() int {
 }
 
 // Initialize performs the MCP initialize handshake and stores the session ID.
-// If a valid cached session exists for this endpoint, the handshake is skipped.
+// If a valid cached session exists for this endpoint, or the client is already
+// initialized, the handshake is skipped.
 func (c *Client) Initialize(ctx context.Context) error {
+	if c.initialized {
+		return nil
+	}
 	// Try to reuse a cached session (best-effort).
 	if sid, ok := LoadSession(c.endpoint); ok {
 		c.sessionID = sid
+		c.initialized = true
 		c.logf("--- MCP reusing cached session for %s", endpointForLog(c.endpoint))
 		return nil
 	}
@@ -149,6 +156,7 @@ func (c *Client) doInitialize(ctx context.Context) error {
 		return fmt.Errorf("initialize: %w", resp.Error)
 	}
 
+	c.initialized = true
 	return nil
 }
 
@@ -344,6 +352,8 @@ func (c *Client) doRequest(ctx context.Context, rpcReq JSONRPCRequest) (*JSONRPC
 		// Plain JSON response
 		rpcResp = &JSONRPCResponse{}
 		err = json.NewDecoder(resp.Body).Decode(rpcResp)
+		// Reach the end of the body, so that the connection can be reused.
+		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
 	}
 
 	if err != nil {
