@@ -2,6 +2,7 @@ package commands
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,9 @@ type APIDiscoverCmd struct {
 	All bool `help:"Include per-tenant custom (OOB_*) Dataverse servers, which can number in the thousands"`
 }
 
+// discoverTimeout bounds the whole request, retries and response included.
+var discoverTimeout = 30 * time.Second
+
 func (c *APIDiscoverCmd) Run(ctx *Context) error {
 	tokens, err := ctx.tokens(config.GatewaySignIn)
 	if err != nil {
@@ -28,7 +32,9 @@ func (c *APIDiscoverCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	body, err := mcp.NewClient(url, tokens, 30*time.Second).Get(ctx.Ctx)
+	deadline, cancel := context.WithTimeout(ctx.Ctx, discoverTimeout)
+	defer cancel()
+	body, err := mcp.NewClient(url, tokens, discoverTimeout).Get(deadline)
 	if err != nil {
 		return fmt.Errorf("discover: %w", err)
 	}

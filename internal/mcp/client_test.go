@@ -93,6 +93,7 @@ func TestParseSSE(t *testing.T) {
 		"no space after data:":      {"data:" + response(7, "ok") + "\n\n", "ok"},
 		"no blank line at the end":  {"data: " + response(7, "ok"), "ok"},
 		"several lines":             {"data: {\"id\":7,\ndata: \"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n\n", "ok"},
+		"fields between its lines":  {"data: {\"id\":7,\n: comment\nid: 1\nretry: 5\ndata: \"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n\n", "ok"},
 		"after a notification":      {progress + "data: " + response(7, "ok") + "\n\n", "ok"},
 		"after a keep-alive":        {": ping\n\ndata: ping\n\ndata: " + response(7, "ok") + "\n\n", "ok"},
 		"after another's response":  {"data: " + response(0, "wrong") + "\n\ndata: " + response(7, "ok") + "\n\n", "ok"},

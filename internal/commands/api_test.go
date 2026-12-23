@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -192,6 +193,39 @@ func TestCoverage(t *testing.T) {
 				t.Errorf("planner = %+v, want it recorded as unavailable", snap["planner"])
 			}
 		})
+	}
+}
+
+// Discovery ends when the gateway stalls, even in the middle of its response.
+func TestDiscoverTimesOut(t *testing.T) {
+	for stall, wantErr := range map[bool]bool{false: false, true: true} {
+		done := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `[{"name":"mcp_MailTools"`)
+			if stall {
+				_ = http.NewResponseController(w).Flush()
+				<-done
+			}
+			fmt.Fprint(w, "}]")
+		}))
+		ctx, out := mockServer(t, func(request) any { return object{} })
+		ctx.Gateway = config.Gateway{ServersURL: server.URL + "/agents/"}
+		if stall {
+			discoverTimeout = 50 * time.Millisecond
+			t.Cleanup(func() { discoverTimeout = 30 * time.Second })
+		}
+		result := make(chan error, 1)
+		go func() { result <- (&APIDiscoverCmd{}).Run(ctx) }()
+		select {
+		case err := <-result:
+			if (err != nil) != wantErr || !wantErr && !strings.Contains(out.String(), `"service": "mail"`) {
+				t.Errorf("stalled %v: err = %v, output %s", stall, err, out)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("stalled %v: discovery hangs", stall)
+		}
+		close(done)
+		server.Close()
 	}
 }
 

@@ -344,8 +344,10 @@ func parseSSE(r io.Reader, id int) (*jsonRPCResponse, error) {
 	var event []byte
 	for scanner.Scan() {
 		data, isData := bytes.CutPrefix(scanner.Bytes(), []byte("data:"))
+		if len(scanner.Bytes()) == 0 {
+			event = nil // a blank line ends an event; other fields do not
+		}
 		if !isData {
-			event = nil // a blank line ends the event before it
 			continue
 		}
 		// An event can take several lines, and is complete once it is JSON.
