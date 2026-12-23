@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -262,6 +263,54 @@ func TestResponseHeaderTimeout(t *testing.T) {
 		if _, err := client.sendOnce(t.Context(), "tools/list", nil); (err != nil) != wantErr {
 			t.Errorf("timeout %v: err = %v", timeout, err)
 		}
+	}
+}
+
+// Calls share a connection, but none waits for a server that keeps its response
+// open after sending the result.
+func TestConnectionReuse(t *testing.T) {
+	for held, want := range map[bool]int32{false: 1, true: 3} {
+		var connections atomic.Int32
+		done := make(chan struct{})
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req jsonRPCRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{}}`+"\n", req.ID)
+			_ = http.NewResponseController(w).Flush() // so that its length is not known
+			if held {
+				<-done
+			}
+		}))
+		server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+			if state == http.StateNew {
+				connections.Add(1)
+			}
+		}
+		server.Start()
+		client := NewClient(server.URL, func(context.Context) (string, error) { return "token", nil }, 0)
+		result := make(chan error, 1)
+		go func() {
+			for range 3 {
+				if _, err := client.sendOnce(t.Context(), "tools/list", nil); err != nil {
+					result <- err
+					return
+				}
+			}
+			result <- nil
+		}()
+		select {
+		case err := <-result:
+			if err != nil || connections.Load() != want {
+				t.Errorf("held open %v: %d connections, %v; want %d", held, connections.Load(), err, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("held open %v: the call hangs", held)
+		}
+		close(done)
+		server.Close()
 	}
 }
 

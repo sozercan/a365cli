@@ -226,8 +226,11 @@ func (c *Client) sendOnce(ctx context.Context, method string, params any) (*Resu
 		rpc, err = parseSSE(resp.Body, id)
 	} else {
 		err = json.NewDecoder(resp.Body).Decode(rpc)
-		// Reach the end of the body, so that the connection can be reused.
+		// Reach the end of the body, so that the connection can be reused, but
+		// do not wait for a server that keeps it open.
+		giveUp := time.AfterFunc(100*time.Millisecond, func() { resp.Body.Close() })
 		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
+		giveUp.Stop()
 	}
 	if err != nil {
 		return nil, err
