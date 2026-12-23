@@ -4,7 +4,6 @@ package auth
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 
@@ -22,17 +21,13 @@ func clearPlatformTokenCache(name string) error {
 	if dir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return fmt.Errorf("get home dir: %w", err)
+			return err
 		}
 		dir = filepath.Join(home, ".cache")
 	}
-
-	for _, path := range identityServiceArtifactPaths(dir, name) {
-		if err := removeFileIfExists(path); err != nil {
-			return err
-		}
+	if err := removeCacheFiles(dir, name); err != nil {
+		return err
 	}
-
 	if storage, err := accessor.New(name); err == nil {
 		_ = storage.Delete(context.Background())
 	}

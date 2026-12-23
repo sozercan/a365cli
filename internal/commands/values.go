@@ -1,21 +1,16 @@
 package commands
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
+	"os"
 	"strings"
 )
 
-// A command must tell a value that was not given from one that was given
-// empty: `--body ""` clears a body, while `--etag "$ETAG"` with ETAG unset is
-// a mistake that would drop the guard. Two field types express that:
-//
-//   - *string (and a nil []string) for a value that may be set to empty;
-//   - NonEmpty for an ID, URL, ETag, or anything else empty text cannot name.
-
-// NonEmpty is a string flag or argument that cannot be given empty. Its zero
+// NonEmpty is a string flag or argument that cannot be given empty: `--etag
+// "$ETAG"` with ETAG unset is a mistake that would drop the guard. Its zero
 // value therefore always means "not given".
 type NonEmpty string
 
@@ -28,61 +23,62 @@ func (s *NonEmpty) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// SetNonEmpty adds an argument if its value was given.
-func SetNonEmpty(args map[string]any, name string, value NonEmpty) {
-	if value != "" {
-		args[name] = string(value)
-	}
-}
+// Limit is a maximum that a server takes. Zero or less leaves it to the server.
+type Limit int
 
-// SetGiven adds an argument if its value was given, even if it is empty.
-func SetGiven[T any](args map[string]any, name string, value *T) {
-	if value != nil {
-		args[name] = *value
-	}
-}
+// IsZero omits an unlimited value from a tool's arguments (omitzero).
+func (l Limit) IsZero() bool { return l <= 0 }
 
-// SetList adds a list argument if any value was given: `--cc ""` gives an
-// empty list, while leaving --cc out gives none.
-func SetList(args map[string]any, name string, values []string) {
-	if values != nil {
-		args[name] = values
-	}
-}
-
-// Changes builds an update from the fields that were given. target holds the
-// arguments that say what to update. With no field given there is nothing to
-// do, which is an error rather than a successful update of nothing.
-func Changes(target map[string]any, set func(args map[string]any), flags string) (map[string]any, error) {
-	args := maps.Clone(target)
-	set(args)
-	if len(args) == len(target) {
-		return nil, fmt.Errorf("nothing to update; pass %s", flags)
-	}
-	return args, nil
-}
-
-// SortedKeys returns the keys of m in order. It is never nil, so that an empty
-// list stays a list in JSON.
-func SortedKeys(m map[string]any) []string {
-	return append([]string{}, slices.Sorted(maps.Keys(m))...)
-}
-
-// Length returns the length of an optional value, for previews that must not
-// show the value itself.
-func Length(value *string) int {
-	if value == nil {
+// lineCount counts lines, for previews that must not show the text itself.
+func lineCount(text string) int {
+	if text == "" {
 		return 0
 	}
-	return len(*value)
+	return strings.Count(text, "\n") + 1
 }
 
-// IfUnchanged describes an ETag guard in an operation's summary, so a preview
-// or a confirmation shows whether the change is conditional. "*" matches any
-// ETag, so it guards nothing.
-func IfUnchanged(etag NonEmpty) string {
-	if etag == "" || etag == "*" {
-		return ""
+// readFileBase64 reads a local file for upload and returns its base64
+// encoding. It rejects non-regular files and files larger than maxBytes so
+// oversized uploads fail before any request is sent.
+func readFileBase64(path string, maxBytes int64) (string, error) {
+	info, err := os.Stat(path)
+	switch {
+	case err != nil:
+		return "", err
+	case !info.Mode().IsRegular():
+		return "", fmt.Errorf("%s is not a regular file", path)
+	case info.Size() > maxBytes:
+		return "", fmt.Errorf("%s is %d bytes; the server limit is %d bytes", path, info.Size(), maxBytes)
 	}
-	return fmt.Sprintf(", only if its ETag is still %s", string(etag))
+	data, err := os.ReadFile(path)
+	return base64.StdEncoding.EncodeToString(data), err
 }
+
+// jsonText is JSON that a server takes as text.
+type jsonText string
+
+// UnmarshalText rejects anything else while the command line is parsed.
+func (t *jsonText) UnmarshalText(text []byte) error {
+	if !json.Valid(text) {
+		return errors.New("body is not valid JSON")
+	}
+	*t = jsonText(text)
+	return nil
+}
+
+// jsonObject is a JSON object with at least one property.
+type jsonObject struct{ properties object }
+
+// UnmarshalText rejects anything else while the command line is parsed.
+func (o *jsonObject) UnmarshalText(text []byte) error {
+	if err := json.Unmarshal(text, &o.properties); err != nil {
+		return fmt.Errorf("invalid JSON: %w", err)
+	}
+	if len(o.properties) == 0 {
+		return errors.New("must contain at least one property")
+	}
+	return nil
+}
+
+// MarshalJSON sends the object itself.
+func (o jsonObject) MarshalJSON() ([]byte, error) { return json.Marshal(o.properties) }

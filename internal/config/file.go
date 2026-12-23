@@ -7,6 +7,44 @@ import (
 	"path/filepath"
 )
 
+// Dir is the directory under the user's home that holds a365's files.
+const Dir = ".a365"
+
+// Path returns where a file of a365's own is kept.
+func Path(name string) (string, error) {
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, Dir, name), err
+}
+
+// ReadFile reads one of a365's own files.
+func ReadFile(name string) ([]byte, error) {
+	path, err := Path(name)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+}
+
+// WriteFile saves v as JSON in one of a365's own files, readable only by the
+// user.
+func WriteFile(name string, v any) error {
+	path, err := Path(name)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o600)
+}
+
+// SettingsFile holds the user's defaults.
+const SettingsFile = "config.json"
+
 // FileConfig holds optional defaults loaded from ~/.a365/config.json.
 type FileConfig struct {
 	ClientID string `json:"client_id,omitempty"`
@@ -15,47 +53,17 @@ type FileConfig struct {
 	Endpoint string `json:"endpoint,omitempty"` // override base URL
 }
 
-// ConfigPath returns the path to the config file (~/.a365/config.json).
-func ConfigPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, AuthRecordDir, "config.json")
-}
-
-// LoadFileConfig reads ~/.a365/config.json and returns the parsed config.
-// Returns an empty config on any error (missing file, bad JSON, etc.).
+// LoadFileConfig reads the user's defaults. They are empty if there are none
+// or they cannot be read.
 func LoadFileConfig() *FileConfig {
 	cfg := &FileConfig{}
-	p := ConfigPath()
-	if p == "" {
-		return cfg
-	}
-	data, err := os.ReadFile(p)
+	data, err := ReadFile(SettingsFile)
 	if err != nil {
 		return cfg
 	}
 	if err := json.Unmarshal(data, cfg); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: ignoring malformed config %s: %v\n", p, err)
+		path, _ := Path(SettingsFile)
+		fmt.Fprintf(os.Stderr, "Warning: ignoring malformed config %s: %v\n", path, err)
 	}
 	return cfg
-}
-
-// SaveFileConfig writes the config to ~/.a365/config.json, creating the
-// directory if needed.
-func SaveFileConfig(cfg *FileConfig) error {
-	p := ConfigPath()
-	if p == "" {
-		return os.ErrNotExist
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	return os.WriteFile(p, data, 0o600)
 }

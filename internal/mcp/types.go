@@ -1,15 +1,18 @@
 package mcp
 
-// JSONRPCRequest is a JSON-RPC 2.0 request.
-type JSONRPCRequest struct {
+import "strings"
+
+// jsonRPCRequest is a JSON-RPC 2.0 request.
+type jsonRPCRequest struct {
 	JSONRPC string `json:"jsonrpc"`
 	ID      int    `json:"id"`
 	Method  string `json:"method"`
 	Params  any    `json:"params,omitempty"`
 }
 
-// JSONRPCResponse is a JSON-RPC 2.0 response.
-type JSONRPCResponse struct {
+// jsonRPCResponse is a JSON-RPC 2.0 response: a result or an error. It does not
+// leave this package, whose callers get one or the other.
+type jsonRPCResponse struct {
 	JSONRPC string    `json:"jsonrpc"`
 	ID      int       `json:"id"`
 	Result  *Result   `json:"result,omitempty"`
@@ -23,9 +26,7 @@ type RPCError struct {
 	Data    any    `json:"data,omitempty"`
 }
 
-func (e *RPCError) Error() string {
-	return e.Message
-}
+func (e *RPCError) Error() string { return e.Message }
 
 // Result is the MCP result envelope.
 type Result struct {
@@ -35,14 +36,21 @@ type Result struct {
 	// StructuredContent is the tools/call result as a JSON object. Servers
 	// such as Work IQ put results only here, leaving Content empty.
 	StructuredContent map[string]any `json:"structuredContent,omitempty"`
-	// For tools/list responses
-	Tools []ToolInfo `json:"tools,omitempty"`
-	// NextCursor is set on a tools/list page when more tools follow.
-	NextCursor string `json:"nextCursor,omitempty"`
-	// For initialize responses
-	ServerInfo      *ServerInfo `json:"serverInfo,omitempty"`
-	ProtocolVersion string      `json:"protocolVersion,omitempty"`
-	Capabilities    any         `json:"capabilities,omitempty"`
+	// Tools and NextCursor are set by tools/list responses, the latter when
+	// more tools follow.
+	Tools      []ToolInfo `json:"tools,omitempty"`
+	NextCursor string     `json:"nextCursor,omitempty"`
+}
+
+// Texts returns the result's text blocks that are not blank.
+func (r *Result) Texts() []string {
+	var texts []string
+	for _, c := range r.Content {
+		if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
+			texts = append(texts, c.Text)
+		}
+	}
+	return texts
 }
 
 // Content is a single content block in an MCP result.
@@ -56,29 +64,4 @@ type ToolInfo struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	InputSchema any    `json:"inputSchema,omitempty"`
-}
-
-// ServerInfo from the initialize response.
-type ServerInfo struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-}
-
-// ToolCallParams is the params for a tools/call request.
-type ToolCallParams struct {
-	Name      string         `json:"name"`
-	Arguments map[string]any `json:"arguments,omitempty"`
-}
-
-// InitializeParams is the params for an initialize request.
-type InitializeParams struct {
-	ProtocolVersion string     `json:"protocolVersion"`
-	ClientInfo      ClientInfo `json:"clientInfo"`
-	Capabilities    struct{}   `json:"capabilities"`
-}
-
-// ClientInfo identifies the client in the initialize handshake.
-type ClientInfo struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
 }

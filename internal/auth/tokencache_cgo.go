@@ -11,12 +11,14 @@ import (
 
 const tokenCacheSupported = true
 
-// applyTokenCache enables persistent token cache backed by the OS credential store.
+// applyTokenCache enables the persistent token cache backed by the OS
+// credential store. It reports false when this process may not use it.
 func applyTokenCache(dst *azidentity.Cache) (bool, error) {
-	if persistentTokenCacheDisabled() {
+	name := tokenCacheInUse()
+	if name == "" {
 		return false, nil
 	}
-	c, err := cache.New(&cache.Options{Name: persistentTokenCacheName})
+	c, err := cache.New(&cache.Options{Name: name})
 	if err != nil {
 		return false, err
 	}
@@ -27,14 +29,12 @@ func applyTokenCache(dst *azidentity.Cache) (bool, error) {
 // clearTokenCaches deletes the named OS-backed caches. It reports false when
 // this process may not touch them.
 func clearTokenCaches(names []string) (bool, error) {
-	if persistentTokenCacheDisabled() {
+	if tokenCacheInUse() == "" {
 		return false, nil
 	}
 	var errs []error
 	for _, name := range names {
-		if err := clearPlatformTokenCache(name); err != nil {
-			errs = append(errs, err)
-		}
+		errs = append(errs, clearPlatformTokenCache(name))
 	}
 	return true, errors.Join(errs...)
 }

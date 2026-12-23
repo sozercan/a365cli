@@ -25,13 +25,14 @@ type Gateway struct {
 
 // ServerURL returns the MCP endpoint of a server on the gateway.
 func (g Gateway) ServerURL(server string) (string, error) {
-	if g.ServersURL != "" {
+	switch {
+	case g.ServersURL != "":
 		return strings.TrimSuffix(g.ServersURL, "/") + "/" + server + "/", nil
-	}
-	if g.DirectoryID == "" {
+	case g.DirectoryID == "":
 		return "", ErrNoDirectory
+	default:
+		return gatewayRoot + "tenants/" + url.PathEscape(g.DirectoryID) + "/servers/" + server, nil
 	}
-	return gatewayRoot + "tenants/" + url.PathEscape(g.DirectoryID) + "/servers/" + server, nil
 }
 
 // DiscoverURL returns the gateway's catalog of servers. The catalog belongs to
@@ -59,18 +60,22 @@ func (g Gateway) DiscoverURL() (string, error) {
 // otherwise the saved directory may belong to another tenant.
 func ResolveDirectoryID(configured, loginTenant, loginDirectory string) string {
 	configured = strings.TrimSpace(configured)
-	if id, err := uuid.Parse(configured); err == nil {
-		return id.String()
+	if id := directoryID(configured); id != "" {
+		return id
 	}
 	switch strings.ToLower(configured) {
-	case "", "common", "organizations", "consumers":
+	case "", "common", "organizations", "consumers", strings.ToLower(strings.TrimSpace(loginTenant)):
+		return directoryID(loginDirectory)
 	default:
-		if !strings.EqualFold(configured, strings.TrimSpace(loginTenant)) {
-			return ""
-		}
+		return ""
 	}
-	if id, err := uuid.Parse(strings.TrimSpace(loginDirectory)); err == nil {
-		return id.String()
+}
+
+// directoryID returns s in canonical form if it is a GUID, else "".
+func directoryID(s string) string {
+	id, err := uuid.Parse(strings.TrimSpace(s))
+	if err != nil {
+		return ""
 	}
-	return ""
+	return id.String()
 }

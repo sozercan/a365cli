@@ -20,6 +20,13 @@ make release-check # Statically validate .goreleaser.yml (requires GoReleaser)
 make clean        # Remove build artifacts
 ```
 
+`testdata/commands.golden` records what every command sends to its server and
+prints, in each format, with its dry run and confirmation. A change to a command
+shows up there as a diff: update it with `go test . -run Golden -update` and
+review it like code. `.golangci.yml` limits complexity rather than length, and
+requires every enum and union to be handled in full; a suppression has to name
+its rule and say why.
+
 The test targets set `A365_DISABLE_PERSISTENT_TOKEN_CACHE=1` so unit tests can
 compile native cache support without reading or writing a developer's real OS
 credential store.

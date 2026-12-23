@@ -161,23 +161,18 @@ func newContractServer(t *testing.T) *contractServer {
 // run executes one command line and returns the tool calls it made.
 func (c *contractServer) run(t *testing.T, args []string, configure func(*commands.Context)) (calls []toolCall, stdout string, err error) {
 	t.Helper()
-	parser, err := kong.New(&CLI{}, kong.Name("a365"), kong.Vars{"version": "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed, err := parser.Parse(args)
+	parsed, err := parse(t).Parse(args)
 	if err != nil {
 		return nil, "", err
 	}
 	var out bytes.Buffer
 	token := func(context.Context) (string, error) { return "token", nil }
 	ctx := &commands.Context{
-		Ctx:                 context.Background(),
-		Gateway:             config.Gateway{ServersURL: c.url},
-		TokenProvider:       token,
-		WorkIQTokenProvider: token,
-		Output:              &output.Formatter{Format: output.FormatJSON, Writer: &out, Notes: &out},
-		NoInput:             true,
+		Ctx:     context.Background(),
+		Gateway: config.Gateway{ServersURL: c.url},
+		Tokens:  map[config.SignIn]mcp.TokenProvider{config.GatewaySignIn: token, config.WorkIQSignIn: token},
+		Output:  &output.Formatter{Format: output.FormatJSON, Writer: &out, Notes: &out},
+		NoInput: true,
 	}
 	configure(ctx)
 	c.calls = nil
@@ -280,19 +275,7 @@ func commandLines(t *testing.T, node *kong.Node, path string) [][]string {
 
 func TestCommandsMatchPublishedToolsAndSafetyRules(t *testing.T) {
 	server := newContractServer(t)
-	registries := map[string]*mcp.SchemaRegistry{}
-	for name, published := range server.snap {
-		registry, err := mcp.NewSchemaRegistry(published.Tools)
-		if err != nil {
-			t.Fatal(err)
-		}
-		registries[name] = registry
-	}
 
-	parser, err := kong.New(&CLI{}, kong.Name("a365"), kong.Vars{"version": "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	used := map[string]bool{}
 	ran := 0
 	var walk func(node *kong.Node, path string)
@@ -329,7 +312,7 @@ func TestCommandsMatchPublishedToolsAndSafetyRules(t *testing.T) {
 				}
 				for _, call := range calls {
 					used[call.Service.Name+"/"+call.Tool] = true
-					checkCall(t, line, call, server.snap, registries)
+					checkCall(t, line, call, server.snap)
 				}
 				checkSafety(t, server, line, calls)
 			}
@@ -359,7 +342,7 @@ func TestCommandsMatchPublishedToolsAndSafetyRules(t *testing.T) {
 			}
 		})
 	}
-	walk(parser.Model.Node, "")
+	walk(parse(t).Model.Node, "")
 	if ran < 350 {
 		t.Errorf("only %d command lines reached the server", ran)
 	}
@@ -381,7 +364,7 @@ func TestCommandsMatchPublishedToolsAndSafetyRules(t *testing.T) {
 var removes = regexp.MustCompile(`(?i)(^|_)(delete|remove|cancel)`)
 
 // checkCall holds a call to the schema its server publishes.
-func checkCall(t *testing.T, line []string, call toolCall, snap mcp.Snapshot, registries map[string]*mcp.SchemaRegistry) {
+func checkCall(t *testing.T, line []string, call toolCall, snap mcp.Snapshot) {
 	t.Helper()
 	if call.effect() == commands.EffectUnknown {
 		t.Errorf("%q: %s/%s is not classified in toolEffects", line, call.Service.Name, call.Tool)
@@ -398,7 +381,9 @@ func checkCall(t *testing.T, line []string, call toolCall, snap mcp.Snapshot, re
 	if published.Unavailable != "" {
 		return
 	}
-	if result := registries[call.Service.Name].Validate(call.Tool, call.Args); !result.Valid {
+	if result, err := mcp.ValidateArgs(published.Tools, call.Tool, call.Args); err != nil {
+		t.Error(err)
+	} else if !result.Valid {
 		t.Errorf("%q: %s/%s rejects %v:\n%s", line, call.Service.Name, call.Tool, call.Args, strings.Join(result.Errors, "\n"))
 	}
 }
@@ -464,7 +449,7 @@ func TestEveryPublishedToolIsClassified(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range sortedNames(snap) {
-		service := config.MustService(name)
+		service, _ := config.LookupService(name)
 		if service.Server != snap[name].Server {
 			t.Errorf("%s: snapshot is of %s, but the service is %s", name, snap[name].Server, service.Server)
 		}

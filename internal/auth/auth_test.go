@@ -1,56 +1,38 @@
 package auth
 
 import (
-	"bytes"
-	"context"
-	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+	"github.com/sozercan/a365cli/internal/config"
 )
 
-func TestCredentialOptionsDisableAutomaticAuthentication(t *testing.T) {
-	opts := credentialOptions("00000000-0000-0000-0000-000000000000", "contoso.onmicrosoft.com", nil, true)
-	if !opts.DisableAutomaticAuthentication {
-		t.Fatal("ordinary credential must not automatically open a browser")
-	}
-
-	opts = credentialOptions("00000000-0000-0000-0000-000000000000", "contoso.onmicrosoft.com", nil, false)
-	if opts.DisableAutomaticAuthentication {
-		t.Fatal("portable interactive credential must allow browser authentication")
+// Only a build that cannot save tokens, and may ask, signs in on its own.
+func TestAutomaticSignIn(t *testing.T) {
+	tempHome(t)
+	for _, tt := range []struct{ withoutCache, disabled bool }{{false, true}, {true, false}} {
+		t.Setenv(disablePersistentTokenCacheEnv, "1")
+		opts, persistent, err := GatewayProfile("").browserOptions("contoso.com", CredentialOptions{SignInWithoutCache: tt.withoutCache, RedirectPort: 8400})
+		if err != nil || persistent || opts.DisableAutomaticAuthentication != tt.disabled {
+			t.Errorf("%+v: disabled = %v, persistent = %v, %v", tt, opts.DisableAutomaticAuthentication, persistent, err)
+		}
+		if opts.TenantID != "contoso.com" || opts.RedirectURL != "http://localhost:8400" {
+			t.Errorf("options = %+v", opts)
+		}
 	}
 }
 
-func TestConfigureTokenCacheFallback(t *testing.T) {
-	tests := []struct {
-		name              string
-		cacheApplied      bool
-		cacheErr          error
-		allowWithoutCache bool
-		wantDisabled      bool
-		wantErr           bool
-	}{
-		{name: "persistent cache keeps fallback disabled", cacheApplied: true, allowWithoutCache: true, wantDisabled: true},
-		{name: "portable interactive enables fallback", allowWithoutCache: true, wantDisabled: false},
-		{name: "cache failure degrades for interactive use", cacheErr: errors.New("cache unavailable"), allowWithoutCache: true, wantDisabled: false},
-		{name: "cache failure remains fatal without fallback", cacheErr: errors.New("cache unavailable"), wantDisabled: true, wantErr: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			opts := credentialOptions("", "", nil, true)
-			err := configureTokenCacheFallback(opts, tt.cacheApplied, tt.cacheErr, tt.allowWithoutCache)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("configureTokenCacheFallback() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if opts.DisableAutomaticAuthentication != tt.wantDisabled {
-				t.Fatalf("DisableAutomaticAuthentication = %v, want %v", opts.DisableAutomaticAuthentication, tt.wantDisabled)
-			}
-		})
+func TestNewCredentialForEachFlow(t *testing.T) {
+	tempHome(t)
+	t.Setenv(disablePersistentTokenCacheEnv, "1")
+	for _, options := range []CredentialOptions{{}, {DeviceCodePrompt: io.Discard}} {
+		if cred, err := WorkIQProfile().NewCredential("contoso.com", options); err != nil || cred.PersistentCache() {
+			t.Errorf("%+v: %+v, %v", options, cred, err)
+		}
 	}
 }
 
@@ -84,35 +66,8 @@ func TestSaveLoginReturnsPersistenceError(t *testing.T) {
 	t.Setenv("HOME", homeFile)
 	t.Setenv("USERPROFILE", homeFile)
 
-	if err := GatewayProfile("").SaveLogin(&Login{}); err == nil {
+	if err := config.WriteFile(config.AuthRecordFile, &Login{}); err == nil {
 		t.Fatal("expected auth-record persistence error")
-	}
-}
-
-func TestDeviceCodeOptionsMirrorBrowserOptions(t *testing.T) {
-	record := &azidentity.AuthenticationRecord{Username: "alice@contoso.com", TenantID: "00000000-0000-0000-0000-000000000000"}
-	src := credentialOptions("00000000-0000-0000-0000-000000000001", "contoso.onmicrosoft.com", record, true)
-
-	var buf bytes.Buffer
-	opts := deviceCodeOptions(src, &buf)
-
-	if opts.ClientID != src.ClientID || opts.TenantID != src.TenantID {
-		t.Fatalf("client/tenant not mirrored: got %q/%q", opts.ClientID, opts.TenantID)
-	}
-	if opts.AuthenticationRecord != src.AuthenticationRecord {
-		t.Fatalf("authentication record not mirrored")
-	}
-	if !opts.DisableAutomaticAuthentication {
-		t.Fatalf("DisableAutomaticAuthentication not mirrored")
-	}
-	if opts.UserPrompt == nil {
-		t.Fatal("UserPrompt not set")
-	}
-	if err := opts.UserPrompt(context.Background(), azidentity.DeviceCodeMessage{Message: "enter code ABC123"}); err != nil {
-		t.Fatalf("UserPrompt() error = %v", err)
-	}
-	if got := buf.String(); got != "enter code ABC123\n" {
-		t.Fatalf("UserPrompt wrote %q", got)
 	}
 }
 

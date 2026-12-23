@@ -4,192 +4,197 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/sozercan/a365cli/internal/config"
 	"github.com/sozercan/a365cli/internal/mcp"
 	"github.com/sozercan/a365cli/internal/output"
 )
 
-// Operation is one change a command makes. It states the tool call once, so a
-// dry run previews and validates exactly the call that would be made, and
-// confirmation follows from what the call does rather than from each command
-// remembering to ask.
+// object is a JSON object.
+type object = map[string]any
+
+// Operation is one tool call that a command makes. It states the call once, so
+// a dry run previews and validates exactly what would be sent. Whether it only
+// reads, or is a change to preview and perhaps confirm, follows from EffectOf
+// rather than from each command remembering to ask.
 type Operation struct {
 	Service config.Service
 	Tool    string
-	Args    map[string]any
-
-	// Action is the operation's stable name in JSON previews, e.g. "mail.send".
-	Action string
-	// Summary completes "would ..." and "refusing to ...", e.g. "delete chat X".
+	Args    object
+	// Summary completes "would ..." and "refusing to ...", and describes the
+	// call in errors, e.g. "delete chat X".
 	Summary string
-	// Preview adds details to the JSON preview. It must not hold message
-	// bodies or file contents; give their length instead.
-	Preview map[string]any
 
-	// Done is printed on success, e.g. "Chat deleted".
+	// Table, Limit, and Paging are for a call that returns a list: how to show
+	// it, how many entries at most (0 for all), how to get more, and how to
+	// find it in the response if not by name.
+	Table  output.Table
+	Limit  int
+	Paging Paging
+	Parse  func(data object) output.Page
+
+	// Action is a change's stable name in JSON previews, e.g. "mail.send".
+	Action string
+	// Preview adds details to the JSON preview.
+	Preview object
+	// Done is printed once a change is made, e.g. "Chat deleted".
 	Done string
 	// ShowResult also prints what the server returned, when it holds something
 	// the user needs next, such as an ID.
 	ShowResult bool
 }
 
-// Execute runs a change: it previews it under --dry-run, asks for confirmation
-// if it is destructive, and reports the result.
-func (c *Context) Execute(op Operation) error {
-	data, performed, err := c.Perform(op)
-	if err != nil || !performed {
-		return err
-	}
-	if op.ShowResult {
-		return c.Output.PrintMutationResult(op.Done, data)
-	}
-	return c.Output.PrintMutation(op.Done, data)
-}
-
-// Perform is Execute without reporting the result. performed is false when the
-// operation was only previewed.
-func (c *Context) Perform(op Operation) (data map[string]any, performed bool, err error) {
-	// A missing sign-in is reported before asking about anything.
-	client, err := c.client(op.Service)
-	if err != nil {
-		return nil, false, err
-	}
-	if c.DryRun {
-		return nil, false, c.preview(client, op)
-	}
-	switch EffectOf(op.Service, op.Tool, op.Args) {
-	case EffectDestructive, EffectUnknown:
-		if err := c.Confirm(op.Summary); err != nil {
-			return nil, false, err
-		}
-	}
-	data, err = c.call(client, op.Tool, op.Summary, op.Args)
-	return data, err == nil, err
-}
-
-// Read calls a tool that changes nothing and returns its data. label describes
-// the call in errors, e.g. "list teams".
-func (c *Context) Read(service config.Service, tool, label string, args map[string]any) (map[string]any, error) {
-	if EffectOf(service, tool, args) != EffectRead {
-		return nil, fmt.Errorf("%s: %s tool %s is not classified as read-only; run it as an Operation", label, service.Name, tool)
-	}
-	client, err := c.client(service)
-	if err != nil {
-		return nil, err
-	}
-	return c.call(client, tool, label, args)
-}
-
-// call invokes one tool and extracts the domain data from the MCP response.
-func (c *Context) call(client *mcp.Client, tool, label string, args map[string]any) (map[string]any, error) {
-	if err := client.Initialize(c.Ctx); err != nil {
-		return nil, fmt.Errorf("initialize: %w", err)
-	}
-	resp, err := client.CallTool(c.Ctx, tool, args)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", label, err)
-	}
-
-	// Servers report tool execution failures inside a successful JSON-RPC
-	// result (isError or an "Error executing tool: ..." text payload). Surface
-	// them as errors so the command exits non-zero instead of printing them.
-	if toolErr := mcp.ToolCallError(tool, resp); toolErr != nil {
-		return nil, fmt.Errorf("%s: %w", label, toolErr)
-	}
-	return output.ExtractContent(resp)
-}
-
-// preview prints what the operation would do, checking its arguments against
-// the schema the server publishes. A server that cannot be reached only skips
-// the check.
-func (c *Context) preview(client *mcp.Client, op Operation) error {
-	var result *mcp.ValidationResult
-	if err := client.Initialize(c.Ctx); err == nil {
-		if tools, err := client.ListToolsCached(c.Ctx); err == nil {
-			result = validateArgs(tools, op.Tool, op.Args)
-		}
-	}
-
-	shown := map[string]any{}
-	maps.Copy(shown, op.Preview)
-	shown["action"] = op.Action
-	shown["tool"] = op.Tool
-	shown["argKeys"] = SortedKeys(op.Args)
-	return c.Output.PrintDryRunValidated(op.Summary, shown, result)
-}
-
-// validateArgs compiles only the requested tool's schema. An empty registry
-// still reports an unknown tool, while an unparseable schema skips validation.
-func validateArgs(tools []mcp.ToolInfo, toolName string, args map[string]any) *mcp.ValidationResult {
-	var selected []mcp.ToolInfo
-	for _, tool := range tools {
-		if tool.Name == toolName {
-			selected = append(selected, tool)
-		}
-	}
-	reg, err := mcp.NewSchemaRegistry(selected)
-	if err != nil {
-		return nil
-	}
-	result := reg.Validate(toolName, args)
-	return &result
-}
-
-// Paging says how a list tool splits its results into pages.
+// Paging says how a list tool splits its results into pages. The zero value is
+// for a tool that gives its whole list, or one page of it.
 type Paging struct {
 	// SizeArg is the argument for the page size, and MaxSize its upper limit.
 	SizeArg string
 	MaxSize int
-	// CursorArg is the argument that takes a previous page's cursor.
+	// CursorArg is the argument that takes a previous page's cursor, or
+	// OffsetArg the one that takes how many entries came before.
 	CursorArg string
+	OffsetArg string
 }
 
-// maxEmptyPages bounds paging against a server that never ends its list. Pages
-// with entries need no bound: each brings the limit closer.
-const maxEmptyPages = 20
-
-// ReadList reads up to limit entries of a list (0 for one page of any size),
-// following pages as needed. entity is the list's name in the response.
-func (c *Context) ReadList(service config.Service, tool, label string, args map[string]any, entity string, paging Paging, limit int) (output.Page, error) {
-	args = maps.Clone(args)
-	if args == nil {
-		args = map[string]any{}
+// size returns how many entries to ask for, or 0 to leave it to the server. A
+// cursor continues with pages of one size; an offset does not need to.
+func (p Paging) size(limit, got int) int {
+	if p.OffsetArg != "" {
+		limit -= got
 	}
-	if paging.SizeArg != "" && limit > 0 {
-		args[paging.SizeArg] = limit
-		if paging.MaxSize > 0 {
-			args[paging.SizeArg] = min(limit, paging.MaxSize)
+	return max(0, min(limit, p.MaxSize))
+}
+
+// next returns the argument that asks for what follows a page, which was asked
+// to have size entries and ends the first got. There is none after the last.
+func (p Paging) next(page output.Page, size, got int) (arg string, value any) {
+	switch {
+	case p.CursorArg != "" && page.Next != "":
+		return p.CursorArg, page.Next
+	case p.OffsetArg != "" && (len(page.Rows) == size || page.Truncated && len(page.Rows) > 0):
+		return p.OffsetArg, got
+	default:
+		return "", nil
+	}
+}
+
+// Run makes a call and prints the outcome.
+func (c *Context) Run(op Operation) error {
+	if op.Table.Entity != "" {
+		page, err := c.readList(op)
+		if err != nil {
+			return err
+		}
+		return c.Output.PrintPage(op.Table, page)
+	}
+	data, err := c.Do(op)
+	if err != nil || data == nil {
+		return err
+	}
+	if op.Done != "" && c.Output.Format != output.FormatJSON {
+		if err := c.Output.PrintMessage(op.Done, data); err != nil || !op.ShowResult {
+			return err
 		}
 	}
+	return c.Output.PrintItem(data)
+}
 
-	list, emptyPages, seen := output.Page{}, 0, map[string]bool{}
-	for first := true; ; first = false {
-		data, err := c.Read(service, tool, label, args)
+// Do makes a call and returns its data. A change is only previewed under
+// --dry-run, and then there is no data; one that is destructive, or not known,
+// needs confirmation.
+func (c *Context) Do(op Operation) (object, error) {
+	effect := EffectOf(op.Service, op.Tool, op.Args)
+	if c.DryRun && effect != EffectRead {
+		return nil, c.preview(op)
+	}
+	// A missing sign-in is reported before asking about anything.
+	client, err := c.client(op.Service)
+	if err != nil {
+		return nil, err
+	}
+	if effect == EffectDestructive || effect == EffectUnknown {
+		if err := c.Confirm(op.Summary); err != nil {
+			return nil, err
+		}
+	}
+	if err := client.Initialize(c.Ctx); err != nil {
+		return nil, fmt.Errorf("initialize: %w", err)
+	}
+	result, err := client.CallTool(c.Ctx, op.Tool, op.Args)
+	if rpcErr, ok := errors.AsType[*mcp.RPCError](err); ok {
+		return nil, fmt.Errorf("MCP error %d: %w", rpcErr.Code, rpcErr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op.Summary, err)
+	}
+	return output.ExtractContent(result)
+}
+
+// preview prints what a call would do, checking its arguments against the
+// schema the server publishes. A server that cannot be reached, or a schema
+// that cannot be used, only skips the check.
+func (c *Context) preview(op Operation) error {
+	client, err := c.client(op.Service)
+	if err != nil {
+		return err
+	}
+	var result *mcp.ValidationResult
+	if err := client.Initialize(c.Ctx); err == nil {
+		if tools, err := client.ListToolsCached(c.Ctx); err == nil {
+			result, _ = mcp.ValidateArgs(tools, op.Tool, op.Args)
+		}
+	}
+	shown := object{"action": op.Action, "tool": op.Tool, "argKeys": sortedKeys(op.Args)}
+	maps.Copy(shown, op.Preview)
+	return c.Output.PrintDryRun(op.Summary, shown, result)
+}
+
+// sortedKeys returns the keys of m in order. It is never nil, so that an empty
+// list stays a list in JSON.
+func sortedKeys(m object) []string { return append([]string{}, slices.Sorted(maps.Keys(m))...) }
+
+// maxExtraPages bounds paging against a server that never ends its list. Pages
+// with entries bring the limit closer; these are for empty ones.
+const maxExtraPages = 20
+
+// readList reads the list a call returns, following pages up to its limit.
+func (c *Context) readList(op Operation) (output.Page, error) {
+	op.Args = maps.Clone(op.Args)
+	list, seen := output.Page{Rows: []object{}}, map[any]bool{}
+	for range max(op.Limit, 0) + maxExtraPages {
+		size := op.Paging.size(op.Limit, len(list.Rows))
+		if size > 0 {
+			op.Args[op.Paging.SizeArg] = size
+		}
+		data, err := c.Do(op)
 		if err != nil {
 			return output.Page{}, err
 		}
-		page := output.PageOf(data, entity)
-		switch {
-		case first && page.Rows == nil:
-			return page, nil // not a list; the caller prints it as it is
-		case first:
-			list = page
-		case page.Rows == nil:
-			return output.Page{}, fmt.Errorf("%s: a further page is not a list", label)
-		default:
-			list.Rows, list.Next = append(list.Rows, page.Rows...), page.Next
+		page := op.page(data)
+		if page.Rows == nil && len(list.Rows) == 0 {
+			return page, nil // not a list; it is printed as it is
 		}
-		if limit <= 0 || len(list.Rows) >= limit || list.Next == "" || paging.CursorArg == "" {
-			return list.Limit(limit), nil
+		if page.Rows == nil {
+			return output.Page{}, fmt.Errorf("%s: unexpected response after %d results", op.Summary, len(list.Rows))
 		}
-		if len(page.Rows) == 0 {
-			emptyPages++
+		list.Rows, list.Next, list.Truncated = append(list.Rows, page.Rows...), page.Next, page.Truncated
+		arg, value := op.Paging.next(page, size, len(list.Rows))
+		if arg == "" || len(list.Rows) >= op.Limit { // no limit asks for one page
+			return list.Limit(op.Limit), nil
 		}
-		if seen[list.Next] || emptyPages > maxEmptyPages {
-			return output.Page{}, errors.New(label + ": the server's paging does not end")
+		if seen[value] {
+			break // pages would repeat
 		}
-		seen[list.Next] = true
-		args[paging.CursorArg] = list.Next
+		op.Args[arg], seen[value] = value, true
 	}
+	return output.Page{}, fmt.Errorf("%s: the server's paging does not end", op.Summary)
+}
+
+// page finds the list in a response.
+func (op *Operation) page(data object) output.Page {
+	if op.Parse != nil {
+		return op.Parse(data)
+	}
+	return output.PageOf(data, op.Table.Entity)
 }

@@ -50,10 +50,6 @@ func TestCommandsGolden(t *testing.T) {
 		return ""
 	}
 	t.Setenv("TZ", "UTC")
-	parser, err := kong.New(&CLI{}, kong.Name("a365"), kong.Vars{"version": "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	var golden bytes.Buffer
 	record := func(line []string) {
 		record(t, server, &golden, line)
@@ -71,7 +67,7 @@ func TestCommandsGolden(t *testing.T) {
 			}
 		}
 	}
-	walk(parser.Model.Node, "")
+	walk(parse(t).Model.Node, "")
 	for _, line := range apiLines {
 		record(line)
 	}

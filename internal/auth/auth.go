@@ -1,3 +1,4 @@
+// Package auth signs in to Entra ID and keeps what later commands need of it.
 package auth
 
 import (
@@ -8,10 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+
+	"github.com/sozercan/a365cli/internal/config"
 )
 
 // interactiveCredential is the subset of azidentity user credentials used here.
@@ -21,7 +25,7 @@ type interactiveCredential interface {
 	Authenticate(ctx context.Context, opts *policy.TokenRequestOptions) (azidentity.AuthenticationRecord, error)
 }
 
-// Credential wraps the Azure Identity credential for agent365 auth.
+// Credential signs in to a profile.
 type Credential struct {
 	cred    interactiveCredential
 	profile Profile
@@ -37,20 +41,16 @@ var ErrHeadlessWithoutPersistentCache = errors.New("this a365 build has no persi
 
 // PersistentCache reports whether tokens acquired by this credential are
 // stored in a durable cache that later CLI processes can use silently.
-func (c *Credential) PersistentCache() bool {
-	return c.persistent
-}
+func (c *Credential) PersistentCache() bool { return c.persistent }
 
-// CredentialOptions controls interactive fallback behavior.
+// CredentialOptions controls how a credential signs in when asked to. Getting a
+// token never does, but for SignInWithoutCache.
 type CredentialOptions struct {
-	DisableAutomaticAuthentication           bool
-	AllowAutomaticAuthenticationWithoutCache bool
-
-	// DeviceCode selects the device code flow instead of opening a browser.
-	// Useful on headless machines (SSH sessions, containers, remote VMs).
-	DeviceCode bool
-	// DeviceCodePrompt receives the device code sign-in instructions.
-	// Defaults to os.Stderr.
+	// SignInWithoutCache lets a build that cannot save tokens open a browser
+	// whenever one is needed, instead of failing.
+	SignInWithoutCache bool
+	// DeviceCodePrompt, if set, selects the device code flow instead of
+	// opening a browser, and receives its instructions.
 	DeviceCodePrompt io.Writer
 	// RedirectPort fixes the local port of the browser flow's
 	// http://localhost redirect listener (0 picks a random free port).
@@ -60,161 +60,101 @@ type CredentialOptions struct {
 // BrowserAvailable reports whether a browser launcher is likely available.
 // On Linux this mirrors the launchers the underlying MSAL library tries.
 func BrowserAvailable() bool {
-	if runtime.GOOS != "linux" {
-		return true
-	}
-	for _, name := range []string{"xdg-open", "x-www-browser", "www-browser"} {
-		if _, err := exec.LookPath(name); err == nil {
-			return true
-		}
-	}
-	return false
+	return runtime.GOOS != "linux" || slices.ContainsFunc(linuxLaunchers, func(name string) bool {
+		_, err := exec.LookPath(name)
+		return err == nil
+	})
 }
 
 // NewCredential creates a credential for the profile, selecting the account of
 // its saved login if there is one. An empty tenantID signs in to any tenant.
-func (p Profile) NewCredential(tenantID string, credentialOpts CredentialOptions) (*Credential, error) {
-	var record *azidentity.AuthenticationRecord
-	login, err := p.Login()
-	switch {
-	case err == nil:
-		record = &login.AuthenticationRecord
-	case !errors.Is(err, ErrNotSignedIn):
+func (p Profile) NewCredential(tenantID string, options CredentialOptions) (*Credential, error) {
+	opts, persistent, err := p.browserOptions(tenantID, options)
+	if err != nil {
 		return nil, err
 	}
-
-	opts := credentialOptions(p.ClientID, tenantID, record, credentialOpts.DisableAutomaticAuthentication)
-	if credentialOpts.RedirectPort > 0 {
-		opts.RedirectURL = fmt.Sprintf("http://localhost:%d", credentialOpts.RedirectPort)
-	}
-
-	// Enable persistent token cache so refresh tokens survive between CLI
-	// invocations when the platform credential store is available.
-	cacheApplied, err := applyTokenCache(&opts.Cache)
-	persistent := cacheApplied && err == nil
-	if policyErr := configureTokenCacheFallback(opts, cacheApplied, err, credentialOpts.AllowAutomaticAuthenticationWithoutCache); policyErr != nil {
-		return nil, fmt.Errorf("initialize persistent token cache: %w", policyErr)
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: persistent token cache unavailable; using interactive in-memory authentication: %v\n", err)
-	}
-
 	var cred interactiveCredential
-	if credentialOpts.DeviceCode {
-		cred, err = azidentity.NewDeviceCodeCredential(deviceCodeOptions(opts, credentialOpts.DeviceCodePrompt))
-	} else {
+	if options.DeviceCodePrompt == nil {
 		cred, err = azidentity.NewInteractiveBrowserCredential(opts)
+	} else {
+		cred, err = azidentity.NewDeviceCodeCredential(&azidentity.DeviceCodeCredentialOptions{
+			AuthenticationRecord:           opts.AuthenticationRecord,
+			Cache:                          opts.Cache,
+			ClientID:                       opts.ClientID,
+			DisableAutomaticAuthentication: opts.DisableAutomaticAuthentication,
+			TenantID:                       opts.TenantID,
+			UserPrompt: func(_ context.Context, msg azidentity.DeviceCodeMessage) error {
+				_, err := fmt.Fprintln(options.DeviceCodePrompt, msg.Message)
+				return err
+			},
+		})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("create credential: %w", err)
 	}
-
-	return &Credential{
-		cred:       cred,
-		profile:    p,
-		tenant:     tenantID,
-		persistent: persistent,
-	}, nil
+	return &Credential{cred: cred, profile: p, tenant: tenantID, persistent: persistent}, nil
 }
 
-func configureTokenCacheFallback(opts *azidentity.InteractiveBrowserCredentialOptions, cacheApplied bool, cacheErr error, allowWithoutCache bool) error {
-	if cacheErr != nil && !allowWithoutCache {
-		return cacheErr
+// browserOptions returns the options of the browser flow, and whether tokens
+// are kept in a cache that survives between CLI invocations.
+func (p Profile) browserOptions(tenantID string, options CredentialOptions) (*azidentity.InteractiveBrowserCredentialOptions, bool, error) {
+	opts := &azidentity.InteractiveBrowserCredentialOptions{ClientID: p.ClientID, TenantID: tenantID}
+	login, err := p.Login()
+	switch {
+	case err == nil:
+		opts.AuthenticationRecord = login.AuthenticationRecord
+	case !errors.Is(err, ErrNotSignedIn):
+		return nil, false, err
 	}
-	if (!cacheApplied || cacheErr != nil) && allowWithoutCache {
-		opts.DisableAutomaticAuthentication = false
+	if options.RedirectPort > 0 {
+		opts.RedirectURL = fmt.Sprintf("http://localhost:%d", options.RedirectPort)
 	}
-	return nil
-}
-
-func credentialOptions(clientID, tenantID string, record *azidentity.AuthenticationRecord, disableAutomaticAuthentication bool) *azidentity.InteractiveBrowserCredentialOptions {
-	opts := &azidentity.InteractiveBrowserCredentialOptions{
-		DisableAutomaticAuthentication: disableAutomaticAuthentication,
-	}
-
-	if clientID != "" {
-		opts.ClientID = clientID
-	}
-	if tenantID != "" {
-		opts.TenantID = tenantID
-	}
-	if record != nil {
-		opts.AuthenticationRecord = *record
-	}
-
-	return opts
-}
-
-// deviceCodeOptions mirrors the browser credential options for the device code
-// flow so both share the same client, tenant, account record, and token cache.
-func deviceCodeOptions(src *azidentity.InteractiveBrowserCredentialOptions, prompt io.Writer) *azidentity.DeviceCodeCredentialOptions {
-	if prompt == nil {
-		prompt = os.Stderr
-	}
-	return &azidentity.DeviceCodeCredentialOptions{
-		ClientOptions:                  src.ClientOptions,
-		AuthenticationRecord:           src.AuthenticationRecord,
-		Cache:                          src.Cache,
-		ClientID:                       src.ClientID,
-		DisableAutomaticAuthentication: src.DisableAutomaticAuthentication,
-		TenantID:                       src.TenantID,
-		UserPrompt: func(_ context.Context, msg azidentity.DeviceCodeMessage) error {
-			_, err := fmt.Fprintln(prompt, msg.Message)
-			return err
-		},
-	}
-}
-
-// TokenProvider returns a function that provides bearer tokens for MCP requests.
-func (c *Credential) TokenProvider() func(ctx context.Context) (string, error) {
-	return func(ctx context.Context) (string, error) {
-		token, err := c.cred.GetToken(ctx, policy.TokenRequestOptions{
-			Scopes: []string{c.profile.Scope},
-		})
-		if err != nil {
-			var required *azidentity.AuthenticationRequiredError
-			if errors.As(err, &required) {
-				return "", fmt.Errorf("authentication required — run '%s' first: %w", c.profile.LoginCommand, err)
-			}
-			return "", fmt.Errorf("get token: %w", err)
+	persistent, err := applyTokenCache(&opts.Cache)
+	if err != nil {
+		if !options.SignInWithoutCache {
+			return nil, false, fmt.Errorf("initialize persistent token cache: %w", err)
 		}
-		return token.Token, nil
+		fmt.Fprintf(os.Stderr, "Warning: persistent token cache unavailable; using interactive in-memory authentication: %v\n", err)
 	}
+	opts.DisableAutomaticAuthentication = persistent || !options.SignInWithoutCache
+	return opts, persistent, nil
 }
 
-// Authenticate performs the interactive login and caches the auth record.
-func (c *Credential) Authenticate(ctx context.Context) (azcore.AccessToken, error) {
-	opts := &policy.TokenRequestOptions{
-		Scopes: []string{c.profile.Scope},
-	}
+func (c *Credential) getToken(ctx context.Context) (azcore.AccessToken, error) {
+	return c.cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{c.profile.Scope}})
+}
 
-	record, err := c.cred.Authenticate(ctx, opts)
+// Token returns a bearer token from the saved login.
+func (c *Credential) Token(ctx context.Context) (string, error) {
+	token, err := c.getToken(ctx)
+	if _, ok := errors.AsType[*azidentity.AuthenticationRequiredError](err); ok {
+		return "", fmt.Errorf("authentication required — run '%s' first: %w", c.profile.LoginCommand, err)
+	}
+	if err != nil {
+		return "", fmt.Errorf("get token: %w", err)
+	}
+	return token.Token, nil
+}
+
+// Authenticate performs the interactive login and saves it for later commands.
+func (c *Credential) Authenticate(ctx context.Context) (azcore.AccessToken, error) {
+	record, err := c.cred.Authenticate(ctx, &policy.TokenRequestOptions{Scopes: []string{c.profile.Scope}})
 	if err != nil {
 		return azcore.AccessToken{}, fmt.Errorf("authenticate: %w", err)
 	}
-
-	// A successful login must be durable enough for the next command to select
-	// the same account. Report persistence failures instead of claiming success.
-	if err := c.profile.SaveLogin(c.login(record)); err != nil {
-		return azcore.AccessToken{}, fmt.Errorf("cache auth record: %w", err)
-	}
-
-	// Now get the actual access token
-	token, err := c.cred.GetToken(ctx, policy.TokenRequestOptions{
-		Scopes: []string{c.profile.Scope},
-	})
-	if err != nil {
-		return azcore.AccessToken{}, fmt.Errorf("get token after auth: %w", err)
-	}
-
-	return token, nil
-}
-
-// login describes a completed sign-in for later commands.
-func (c *Credential) login(record azidentity.AuthenticationRecord) *Login {
 	cache := ""
 	if c.persistent {
 		cache = persistentTokenCacheName
 	}
-	return &Login{record, loginDetails{RequestedTenant: c.tenant, TokenCache: &cache}}
+	// A successful login must be durable enough for the next command to select
+	// the same account. Report persistence failures instead of claiming success.
+	login := &Login{record, loginDetails{RequestedTenant: c.tenant, TokenCache: &cache}}
+	if err := config.WriteFile(c.profile.RecordFile, login); err != nil {
+		return azcore.AccessToken{}, fmt.Errorf("cache auth record: %w", err)
+	}
+	token, err := c.getToken(ctx)
+	if err != nil {
+		return azcore.AccessToken{}, fmt.Errorf("get token after auth: %w", err)
+	}
+	return token, nil
 }

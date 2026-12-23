@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+
+	"github.com/sozercan/a365cli/internal/config"
 )
 
 const olderRecord = `{
@@ -29,15 +31,13 @@ func tempHome(t *testing.T) string {
 	return home
 }
 
-func cacheNamed(name string) *string { return &name }
-
 func saveLogin(t *testing.T, profile Profile, cache *string) {
 	t.Helper()
 	login := &Login{
 		azidentity.AuthenticationRecord{Username: "alice@contoso.com", TenantID: "00000000-0000-0000-0000-000000000001", Version: "1.0"},
 		loginDetails{RequestedTenant: "contoso.com", TokenCache: cache},
 	}
-	if err := profile.SaveLogin(login); err != nil {
+	if err := config.WriteFile(profile.RecordFile, login); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -49,7 +49,7 @@ func TestLoginRoundTrip(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotSignedIn", err)
 	}
 
-	saveLogin(t, profile, cacheNamed("a365"))
+	saveLogin(t, profile, new("a365"))
 	login, err := profile.Login()
 	if err != nil {
 		t.Fatal(err)
@@ -93,8 +93,8 @@ func TestLoginSavedElsewhere(t *testing.T) {
 		want  bool
 	}{
 		"unknown":       {nil, false},
-		"memory only":   {cacheNamed(""), false},
-		"another build": {cacheNamed("a365-other"), true},
+		"memory only":   {new(""), false},
+		"another build": {new("a365-other"), true},
 	} {
 		if got := (&Login{loginDetails: loginDetails{TokenCache: tt.cache}}).SavedElsewhere(); got != tt.want {
 			t.Errorf("%s: SavedElsewhere() = %v, want %v", name, got, tt.want)
@@ -109,8 +109,8 @@ func TestLogoutReportsTokensItCannotClear(t *testing.T) {
 		cache *string
 		want  []string
 	}{
-		"another build": {cacheNamed("a365-other"), []string{"a365-other"}},
-		"memory only":   {cacheNamed(""), nil},
+		"another build": {new("a365-other"), []string{"a365-other"}},
+		"memory only":   {new(""), nil},
 		"older a365":    {nil, []string{UnknownTokenCache}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -136,12 +136,15 @@ func TestLogoutWithoutLogin(t *testing.T) {
 	}
 }
 
-func TestTokenCacheNamesForCleanupIncludesRecorded(t *testing.T) {
-	names := tokenCacheNamesForCleanup("a365", "a365-other")
+func TestTokenCacheNames(t *testing.T) {
+	names := tokenCacheNames([]string{"a365", "a365-other", UnknownTokenCache})
 	for _, want := range []string{"a365", "a365-dev", "a365-other", persistentTokenCacheName} {
 		if !slices.Contains(names, want) {
 			t.Errorf("names = %v, missing %q", names, want)
 		}
+	}
+	if slices.Contains(names, UnknownTokenCache) {
+		t.Errorf("names = %v, want only real caches", names)
 	}
 	if strings.Count(strings.Join(names, " ")+" ", "a365 ") != 1 {
 		t.Errorf("names = %v, want each once", names)
