@@ -17,7 +17,7 @@ const testDirectory = "00000000-0000-0000-0000-000000000001"
 // tenant it asked for; empty leaves it unrecorded, as older versions did.
 func writeLogin(t *testing.T, requestedTenant string) {
 	t.Helper()
-	dir := filepath.Join(os.Getenv("HOME"), config.AuthRecordDir)
+	dir := filepath.Join(os.Getenv("HOME"), config.Dir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestResolveGateway(t *testing.T) {
 // a missing one before anything else.
 func TestCommandsRequireTheirServicesSignIn(t *testing.T) {
 	server := newContractServer(t)
-	noGateway := func(ctx *commands.Context) { ctx.TokenProvider, ctx.Gateway = nil, config.Gateway{} }
+	noGateway := func(ctx *commands.Context) { ctx.Gateway = config.Gateway{}; delete(ctx.Tokens, config.GatewaySignIn) }
 
 	for _, line := range [][]string{
 		{"teams", "list"},

@@ -2,13 +2,16 @@ package mcp
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
 
@@ -18,88 +21,52 @@ type ValidationResult struct {
 	Errors []string `json:"errors"`
 }
 
-// SchemaRegistry compiles and caches JSON Schemas for MCP tools.
-type SchemaRegistry struct {
-	schemas map[string]*jsonschema.Schema
-	known   map[string]bool
-	// closed holds the arguments of each tool that accepts no others.
-	closed map[string]map[string]bool
-}
-
-// NewSchemaRegistry builds a registry from the tools returned by ListTools.
-// Each tool's InputSchema is compiled into a reusable *jsonschema.Schema.
-func NewSchemaRegistry(tools []ToolInfo) (*SchemaRegistry, error) {
-	reg := &SchemaRegistry{
-		schemas: make(map[string]*jsonschema.Schema, len(tools)),
-		known:   make(map[string]bool, len(tools)),
-		closed:  make(map[string]map[string]bool, len(tools)),
+// ValidateArgs checks a call against the catalog a server published. A tool the
+// server does not list is invalid; a listed tool without an input schema takes
+// anything. It fails if the tool's schema cannot be used.
+func ValidateArgs(tools []ToolInfo, name string, args map[string]any) (*ValidationResult, error) {
+	i := slices.IndexFunc(tools, func(t ToolInfo) bool { return t.Name == name })
+	if i < 0 {
+		return &ValidationResult{Errors: []string{fmt.Sprintf("tool %q is not listed by the server", name)}}, nil
 	}
-	for _, t := range tools {
-		reg.known[t.Name] = true
-		if t.InputSchema == nil {
-			continue
-		}
-
-		schemaBytes, err := json.Marshal(t.InputSchema)
-		if err != nil {
-			return nil, fmt.Errorf("marshaling schema for tool %q: %w", t.Name, err)
-		}
-
-		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaBytes))
-		if err != nil {
-			return nil, fmt.Errorf("unmarshaling schema for tool %q: %w", t.Name, err)
-		}
-
-		c := jsonschema.NewCompiler()
-		resourceURL := "schema://tools/" + t.Name + ".json"
-		if err := c.AddResource(resourceURL, inst); err != nil {
-			return nil, fmt.Errorf("adding schema resource for tool %q: %w", t.Name, err)
-		}
-
-		sch, err := c.Compile(resourceURL)
-		if err != nil {
-			return nil, fmt.Errorf("compiling schema for tool %q: %w", t.Name, err)
-		}
-
-		reg.schemas[t.Name] = sch
-		if declared, ok := closedArguments(inst); ok {
-			reg.closed[t.Name] = declared
-		}
+	if tools[i].InputSchema == nil {
+		return &ValidationResult{Valid: true}, nil
 	}
-	return reg, nil
-}
-
-// Validate checks args against the compiled schema for the named tool.
-// A tool the server does not list is invalid; a listed tool without an input
-// schema is accepted (permissive).
-// Args are normalized via JSON round-trip to convert Go types (e.g., []string)
-// to JSON-compatible types (e.g., []any) before validation.
-func (r *SchemaRegistry) Validate(toolName string, args map[string]any) ValidationResult {
-	if !r.known[toolName] {
-		return ValidationResult{Errors: []string{fmt.Sprintf("tool %q is not listed by the server", toolName)}}
-	}
-	sch, ok := r.schemas[toolName]
-	if !ok {
-		return ValidationResult{Valid: true}
-	}
-
-	// Normalize args via JSON round-trip so typed slices ([]string, []int)
-	// become []any, matching what JSON Schema validation expects.
-	normalized, err := normalizeArgs(args)
+	schema, err := normalize(tools[i].InputSchema)
 	if err != nil {
-		return ValidationResult{Valid: false, Errors: []string{fmt.Sprintf("normalizing args: %v", err)}}
+		return nil, err
+	}
+	compiler, url := jsonschema.NewCompiler(), "schema://tools/"+name+".json"
+	if err := compiler.AddResource(url, schema); err != nil {
+		return nil, err
+	}
+	compiled, err := compiler.Compile(url)
+	if err != nil {
+		return nil, err
+	}
+	instance, err := normalize(args)
+	if err != nil {
+		return nil, err
 	}
 
-	var errs []string
-	if err := sch.Validate(normalized); err != nil {
-		if ve, ok := err.(*jsonschema.ValidationError); ok {
-			errs = flattenValidationErrors(ve)
-		} else {
-			errs = []string{err.Error()}
+	errs := leafErrors(compiled.Validate(instance))
+	if declared, closed := closedArguments(schema); closed {
+		for _, arg := range slices.Sorted(maps.Keys(args)) {
+			if _, ok := declared[arg]; !ok {
+				errs = append(errs, fmt.Sprintf("/%s: tool %q does not take this argument", arg, name))
+			}
 		}
 	}
-	errs = append(errs, r.undeclaredArguments(toolName, args)...)
-	return ValidationResult{Valid: len(errs) == 0, Errors: errs}
+	return &ValidationResult{Valid: len(errs) == 0, Errors: errs}, nil
+}
+
+// normalize converts v to the types that the validator expects of JSON.
+func normalize(v any) (any, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return jsonschema.UnmarshalJSON(bytes.NewReader(data))
 }
 
 // closedArguments returns the arguments a tool's input schema declares, when
@@ -107,67 +74,34 @@ func (r *SchemaRegistry) Validate(toolName string, args map[string]any) Validati
 // otherwise, but MCP servers reject an argument their tool does not take
 // ("Unknown argument: 'x' for tool 'Y'"), so only a schema that explicitly
 // allows more, or that composes others and may declare arguments there, is open.
-func closedArguments(schema any) (map[string]bool, bool) {
+func closedArguments(schema any) (declared map[string]any, closed bool) {
 	object, ok := schema.(map[string]any)
-	if !ok {
-		return nil, false
-	}
 	for _, key := range []string{"additionalProperties", "patternProperties", "unevaluatedProperties", "allOf", "anyOf", "oneOf", "if", "$ref", "$dynamicRef"} {
-		if _, ok := object[key]; ok {
-			return nil, false // the schema itself says what else is allowed
+		if _, open := object[key]; open {
+			return nil, false
 		}
 	}
-	properties, _ := object["properties"].(map[string]any)
-	declared := make(map[string]bool, len(properties))
-	for name := range properties {
-		declared[name] = true
-	}
-	return declared, true
+	declared, _ = object["properties"].(map[string]any)
+	return declared, ok
 }
 
-func (r *SchemaRegistry) undeclaredArguments(toolName string, args map[string]any) []string {
-	declared, ok := r.closed[toolName]
-	if !ok {
+// leafErrors describes the actual failures in a tree of validation errors:
+// those without a further cause.
+func leafErrors(err error) []string {
+	if err == nil {
 		return nil
 	}
+	invalid, ok := errors.AsType[*jsonschema.ValidationError](err)
+	if !ok {
+		return []string{err.Error()}
+	}
+	if len(invalid.Causes) == 0 {
+		path := cmp.Or(strings.Join(append([]string{""}, invalid.InstanceLocation...), "/"), "(root)")
+		return []string{path + ": " + invalid.ErrorKind.LocalizedString(message.NewPrinter(language.English))}
+	}
 	var errs []string
-	for _, name := range slices.Sorted(maps.Keys(args)) {
-		if !declared[name] {
-			errs = append(errs, fmt.Sprintf("/%s: tool %q does not take this argument", name, toolName))
-		}
-	}
-	return errs
-}
-
-// normalizeArgs converts Go-typed maps (with []string, []int, etc.) to
-// JSON-compatible types via marshal/unmarshal round-trip.
-func normalizeArgs(args map[string]any) (any, error) {
-	data, err := json.Marshal(args)
-	if err != nil {
-		return nil, err
-	}
-	return jsonschema.UnmarshalJSON(bytes.NewReader(data))
-}
-
-// flattenValidationErrors walks the tree of validation errors and returns
-// human-readable strings.
-func flattenValidationErrors(ve *jsonschema.ValidationError) []string {
-	var errs []string
-	printer := message.NewPrinter(message.MatchLanguage("en"))
-
-	// Leaf errors have no causes — they are the actual failures.
-	if len(ve.Causes) == 0 {
-		path := "/" + strings.Join(ve.InstanceLocation, "/")
-		if path == "/" {
-			path = "(root)"
-		}
-		msg := ve.ErrorKind.LocalizedString(printer)
-		errs = append(errs, fmt.Sprintf("%s: %s", path, msg))
-		return errs
-	}
-
-	for _, cause := range ve.Causes {
-		errs = append(errs, flattenValidationErrors(cause)...)
+	for _, cause := range invalid.Causes {
+		errs = append(errs, leafErrors(cause)...)
 	}
 	return errs
 }

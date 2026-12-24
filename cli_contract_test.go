@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -37,6 +38,7 @@ var sampleValues = map[string]string{
 	"config":          `{"site":"x"}`,
 	"body":            `{"x":1}`,
 	"timezone":        "UTC",
+	"width":           "800",
 }
 
 // sampleFile stands for the path of a file that exists.
@@ -57,7 +59,7 @@ var baseArgs = map[string][][]string{
 	"sharepoint label":        {{"x"}, {"--remove"}},
 	"onedrive-remote label":   {{"x"}, {"--remove"}},
 	"onedrive-remote get":     {{"--file-or-folder-id", "x"}, {"--url", "x"}},
-	"sharepoint get":          {{"x", "x"}, {"--url", "x"}},
+	"sharepoint get":          {{"library", "item"}, {"--url", "x"}},
 	"teams dm":                {{"x"}, {"--url", "x"}, {"--file", sampleFile}},
 	"teams chats send":        {{"x"}, {"--url", "x"}, {"--file", sampleFile}},
 	"teams channels post":     {{"x"}, {"--url", "x"}, {"--file", sampleFile}},
@@ -83,8 +85,8 @@ var extraLines = map[string][][]string{
 
 // toolReplies are for tools whose response the command reads further.
 var toolReplies = map[string]string{
-	"M365_Copilot_Get_Available_Agents": `{"availableAgents":[{"titleId":"t","name":"x","selector":"x"}]}`,
-	"list_agents":                       `[{"agentId":"x","name":"x"}]`,
+	"M365_Copilot_Get_Available_Agents": `{"availableAgents":[{"titleId":"title","name":"agent","selector":"agent-id"}]}`,
+	"list_agents":                       `[{"agentId":"agent-id","name":"agent"}]`,
 	"fetch_blob":                        `{"base64Content":"AAE="}`,
 }
 
@@ -101,6 +103,8 @@ type contractServer struct {
 	url   string
 	snap  mcp.Snapshot
 	calls []toolCall
+	// reply overrides the response to a tool when it returns one.
+	reply func(tool string) string
 }
 
 func newContractServer(t *testing.T) *contractServer {
@@ -135,10 +139,11 @@ func newContractServer(t *testing.T) *contractServer {
 				req.Params.Arguments = map[string]any{}
 			}
 			c.calls = append(c.calls, toolCall{service, req.Params.Name, req.Params.Arguments})
-			reply, ok := toolReplies[req.Params.Name]
-			if !ok {
-				reply = `{"message":"ok"}`
+			reply := toolReplies[req.Params.Name]
+			if reply == "" && c.reply != nil {
+				reply = c.reply(req.Params.Name)
 			}
+			reply = cmp.Or(reply, `{"message":"ok"}`)
 			result["content"] = []map[string]any{{"type": "text", "text": reply}}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -156,23 +161,18 @@ func newContractServer(t *testing.T) *contractServer {
 // run executes one command line and returns the tool calls it made.
 func (c *contractServer) run(t *testing.T, args []string, configure func(*commands.Context)) (calls []toolCall, stdout string, err error) {
 	t.Helper()
-	parser, err := kong.New(&CLI{}, kong.Name("a365"), kong.Vars{"version": "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed, err := parser.Parse(args)
+	parsed, err := parse(t).Parse(args)
 	if err != nil {
 		return nil, "", err
 	}
 	var out bytes.Buffer
 	token := func(context.Context) (string, error) { return "token", nil }
 	ctx := &commands.Context{
-		Ctx:                 context.Background(),
-		Gateway:             config.Gateway{ServersURL: c.url},
-		TokenProvider:       token,
-		WorkIQTokenProvider: token,
-		Output:              &output.Formatter{Format: output.FormatJSON, Writer: &out, Notes: &out},
-		NoInput:             true,
+		Ctx:     context.Background(),
+		Gateway: config.Gateway{ServersURL: c.url},
+		Tokens:  map[config.SignIn]mcp.TokenProvider{config.GatewaySignIn: token, config.WorkIQSignIn: token},
+		Output:  &output.Formatter{Format: output.FormatJSON, Writer: &out, Notes: &out},
+		NoInput: true,
 	}
 	configure(ctx)
 	c.calls = nil
@@ -208,7 +208,7 @@ func commandLines(t *testing.T, node *kong.Node, path string) [][]string {
 		if value.Target.CanInt() {
 			return []string{"7"}
 		}
-		return []string{"x"}
+		return []string{value.Name} // tells arguments apart
 	}
 
 	required := strings.Fields(path)
@@ -275,19 +275,7 @@ func commandLines(t *testing.T, node *kong.Node, path string) [][]string {
 
 func TestCommandsMatchPublishedToolsAndSafetyRules(t *testing.T) {
 	server := newContractServer(t)
-	registries := map[string]*mcp.SchemaRegistry{}
-	for name, published := range server.snap {
-		registry, err := mcp.NewSchemaRegistry(published.Tools)
-		if err != nil {
-			t.Fatal(err)
-		}
-		registries[name] = registry
-	}
 
-	parser, err := kong.New(&CLI{}, kong.Name("a365"), kong.Vars{"version": "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	used := map[string]bool{}
 	ran := 0
 	var walk func(node *kong.Node, path string)
@@ -324,7 +312,7 @@ func TestCommandsMatchPublishedToolsAndSafetyRules(t *testing.T) {
 				}
 				for _, call := range calls {
 					used[call.Service.Name+"/"+call.Tool] = true
-					checkCall(t, line, call, server.snap, registries)
+					checkCall(t, line, call, server.snap)
 				}
 				checkSafety(t, server, line, calls)
 			}
@@ -354,7 +342,7 @@ func TestCommandsMatchPublishedToolsAndSafetyRules(t *testing.T) {
 			}
 		})
 	}
-	walk(parser.Model.Node, "")
+	walk(parse(t).Model.Node, "")
 	if ran < 350 {
 		t.Errorf("only %d command lines reached the server", ran)
 	}
@@ -376,7 +364,7 @@ func TestCommandsMatchPublishedToolsAndSafetyRules(t *testing.T) {
 var removes = regexp.MustCompile(`(?i)(^|_)(delete|remove|cancel)`)
 
 // checkCall holds a call to the schema its server publishes.
-func checkCall(t *testing.T, line []string, call toolCall, snap mcp.Snapshot, registries map[string]*mcp.SchemaRegistry) {
+func checkCall(t *testing.T, line []string, call toolCall, snap mcp.Snapshot) {
 	t.Helper()
 	if call.effect() == commands.EffectUnknown {
 		t.Errorf("%q: %s/%s is not classified in toolEffects", line, call.Service.Name, call.Tool)
@@ -393,7 +381,9 @@ func checkCall(t *testing.T, line []string, call toolCall, snap mcp.Snapshot, re
 	if published.Unavailable != "" {
 		return
 	}
-	if result := registries[call.Service.Name].Validate(call.Tool, call.Args); !result.Valid {
+	if result, err := mcp.ValidateArgs(published.Tools, call.Tool, call.Args); err != nil {
+		t.Error(err)
+	} else if !result.Valid {
 		t.Errorf("%q: %s/%s rejects %v:\n%s", line, call.Service.Name, call.Tool, call.Args, strings.Join(result.Errors, "\n"))
 	}
 }
@@ -459,7 +449,7 @@ func TestEveryPublishedToolIsClassified(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range sortedNames(snap) {
-		service := config.MustService(name)
+		service, _ := config.LookupService(name)
 		if service.Server != snap[name].Server {
 			t.Errorf("%s: snapshot is of %s, but the service is %s", name, snap[name].Server, service.Server)
 		}
@@ -530,6 +520,15 @@ func TestEmptyValuesClearFields(t *testing.T) {
 		if calls, _, err := server.run(t, bare, func(*commands.Context) {}); err == nil || !strings.Contains(err.Error(), "nothing to update") || len(calls) != 0 {
 			t.Errorf("%q: err = %v, calls = %v; want nothing to update", bare, err, calls)
 		}
+	}
+}
+
+// An option given twice takes the last value, not a mix of both.
+func TestLastValueWins(t *testing.T) {
+	line := []string{"sp-lists", "update-item", "site", "list", "item", "--fields", `{"a":1}`, "--fields", `{"b":2}`}
+	calls, _, err := newContractServer(t).run(t, line, func(*commands.Context) {})
+	if err != nil || len(calls) != 1 || fmt.Sprint(calls[0].Args["fields"]) != "map[b:2]" {
+		t.Errorf("err = %v, calls = %v; want only the last --fields", err, calls)
 	}
 }
 

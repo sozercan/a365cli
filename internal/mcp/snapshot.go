@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
+	"strings"
 )
 
 // SnapshotServer records the tools one MCP server published at snapshot time.
@@ -40,11 +41,11 @@ func LoadSnapshot(path string) (Snapshot, error) {
 // NewSnapshotServer keeps only the contract-relevant parts of a tool list
 // (name and input schema), sorted by tool name, so snapshots diff cleanly.
 func NewSnapshotServer(server string, tools []ToolInfo) SnapshotServer {
-	kept := make([]ToolInfo, 0, len(tools))
-	for _, t := range tools {
-		kept = append(kept, ToolInfo{Name: t.Name, InputSchema: t.InputSchema})
+	kept := make([]ToolInfo, len(tools))
+	for i, t := range tools {
+		kept[i] = ToolInfo{Name: t.Name, InputSchema: t.InputSchema}
 	}
-	sort.Slice(kept, func(i, j int) bool { return kept[i].Name < kept[j].Name })
+	slices.SortFunc(kept, func(a, b ToolInfo) int { return strings.Compare(a.Name, b.Name) })
 	return SnapshotServer{Server: server, Tools: kept}
 }
 

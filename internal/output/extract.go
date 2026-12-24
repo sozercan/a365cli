@@ -2,135 +2,86 @@ package output
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"strings"
 
 	"github.com/sozercan/a365cli/internal/mcp"
 )
 
-// ExtractContent unwraps the MCP JSON-RPC response to get the domain data.
-// It parses Content[].Text JSON strings into a map[string]any.
-func ExtractContent(resp *mcp.JSONRPCResponse) (map[string]any, error) {
-	if resp == nil {
-		return nil, fmt.Errorf("nil response")
+// ExtractContent unwraps a tool's result to get the domain data.
+func ExtractContent(result *mcp.Result) (map[string]any, error) {
+	if len(result.StructuredContent) > 0 { // authoritative when present
+		return unwrapRawResponse(result.StructuredContent), nil
 	}
-	if resp.Error != nil {
-		return nil, fmt.Errorf("MCP error %d: %s", resp.Error.Code, resp.Error.Message)
-	}
-	if resp.Result == nil {
-		return nil, fmt.Errorf("empty response")
-	}
-	// Structured content is the authoritative tool result when present. An
-	// explicitly empty object is a valid (empty) result unless the server also
-	// sent text content to fall back on.
-	if sc := resp.Result.StructuredContent; sc != nil {
-		if len(sc) > 0 {
-			return unwrapRawResponse(sc), nil
-		}
-		if len(resp.Result.Content) == 0 {
-			return map[string]any{}, nil
+	texts := result.Texts()
+	for _, text := range texts {
+		if data := parseText(strings.TrimSpace(text)); data != nil {
+			return data, nil
 		}
 	}
-	if len(resp.Result.Content) == 0 {
-		return nil, fmt.Errorf("empty response")
-	}
-
-	// Find the first text content block that contains JSON
-	for _, c := range resp.Result.Content {
-		if c.Type != "text" {
-			continue
-		}
-		text := strings.TrimSpace(c.Text)
-		if text == "" {
-			continue
-		}
-
-		// Try to parse as JSON object
-		if strings.HasPrefix(text, "{") {
-			var data map[string]any
-			if err := json.Unmarshal([]byte(text), &data); err != nil {
-				continue
-			}
-			return unwrapRawResponse(data), nil
-		}
-
-		// Try to parse as JSON array — wrap in a generic key
-		if strings.HasPrefix(text, "[") {
-			var arr []any
-			if err := json.Unmarshal([]byte(text), &arr); err != nil {
-				continue
-			}
-			return map[string]any{"items": arr}, nil
-		}
-
-		// Some servers embed JSON after a status message, e.g.
-		// "Events retrieved successfully.\n{\"value\":[...]}"
-		if idx := strings.Index(text, "\n{"); idx >= 0 {
-			jsonPart := strings.TrimSpace(text[idx+1:])
-			var data map[string]any
-			if err := json.Unmarshal([]byte(jsonPart), &data); err == nil {
-				return unwrapRawResponse(data), nil
-			}
-		}
-		if idx := strings.Index(text, "\n["); idx >= 0 {
-			jsonPart := strings.TrimSpace(text[idx+1:])
-			var arr []any
-			if err := json.Unmarshal([]byte(jsonPart), &arr); err == nil {
-				return map[string]any{"items": arr}, nil
-			}
-		}
-	}
-
-	// If no JSON found, return the raw text
-	var texts []string
-	for _, c := range resp.Result.Content {
-		if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
-			texts = append(texts, c.Text)
-		}
-	}
-	if len(texts) > 0 {
+	switch {
+	case len(texts) > 0:
 		return map[string]any{"message": strings.Join(texts, "\n")}, nil
+	case result.StructuredContent != nil && len(result.Content) == 0:
+		return map[string]any{}, nil
+	default:
+		return nil, errors.New("empty response")
 	}
-
-	return nil, fmt.Errorf("no content in response")
 }
 
-// unwrapRawResponse handles servers that return {"rawResponse": "<json-string>", "message": "..."}
-// by parsing the rawResponse string and merging or replacing the outer data.
+// parseText returns the JSON in a text block, or nil. Some servers put it after
+// a status message, e.g. "Events retrieved successfully.\n{\"value\":[...]}".
+func parseText(text string) map[string]any {
+	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") {
+		return parseJSON(text)
+	}
+	for _, start := range []string{"{", "["} {
+		_, rest, _ := strings.Cut(text, "\n"+start)
+		if data := parseJSON(start + rest); data != nil {
+			return data
+		}
+	}
+	return nil
+}
+
+// parseJSON returns a JSON object, or an array as the "items" of one. It returns
+// nil for JSON that cannot be read exactly, such as a number out of range.
+func parseJSON(text string) map[string]any {
+	var value any
+	if json.Unmarshal([]byte(text), &value) != nil {
+		return nil
+	}
+	switch value := value.(type) {
+	case map[string]any:
+		return unwrapRawResponse(value)
+	case []any:
+		return map[string]any{"items": value}
+	default:
+		return nil
+	}
+}
+
+// unwrapRawResponse returns the Graph response inside
+// {"rawResponse": "<json-string>", "message": "..."}, as some servers send it.
 func unwrapRawResponse(data map[string]any) map[string]any {
-	raw, ok := data["rawResponse"]
-	if !ok {
-		return data
-	}
-	rawStr, ok := raw.(string)
-	if !ok {
-		return data
-	}
+	raw, _ := data["rawResponse"].(string)
 	var inner map[string]any
-	if err := json.Unmarshal([]byte(rawStr), &inner); err != nil {
+	if json.Unmarshal([]byte(raw), &inner) != nil || inner == nil {
 		return data
 	}
-	// Return the inner parsed JSON (the actual Graph response)
 	return inner
 }
 
-// ToRows extracts a named array from domain data as a slice of maps.
-// e.g., ToRows(data, "teams") extracts data["teams"] as []map[string]any.
+// ToRows returns the objects in the named list, or nil if there is no such list.
 func ToRows(data map[string]any, key string) []map[string]any {
-	arr, ok := data[key]
+	list, ok := data[key].([]any)
 	if !ok {
 		return nil
 	}
-
-	slice, ok := arr.([]any)
-	if !ok {
-		return nil
-	}
-
-	rows := make([]map[string]any, 0, len(slice))
-	for _, item := range slice {
-		if m, ok := item.(map[string]any); ok {
-			rows = append(rows, m)
+	rows := make([]map[string]any, 0, len(list))
+	for _, item := range list {
+		if row, ok := item.(map[string]any); ok {
+			rows = append(rows, row)
 		}
 	}
 	return rows
@@ -162,18 +113,15 @@ func (p Page) Limit(max int) Page {
 	return p
 }
 
+// NotAList is the page for a response that holds no list.
+func NotAList(data map[string]any) Page { return Page{data: data} }
+
 // PageOf finds the named list in a response. Servers either name the list or
 // use Microsoft Graph's "value"; ExtractContent calls a bare array "items".
 func PageOf(data map[string]any, entity string) Page {
-	page := Page{data: data}
+	page := Page{data: data, Next: text("nextLink", "@odata.nextLink")(data)}
 	for _, key := range []string{entity, "value", "items"} {
 		if page.Rows = ToRows(data, key); page.Rows != nil {
-			break
-		}
-	}
-	for _, key := range []string{"nextLink", "@odata.nextLink"} {
-		if next, ok := data[key].(string); ok && next != "" {
-			page.Next = next
 			break
 		}
 	}

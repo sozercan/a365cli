@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -10,37 +12,116 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/alecthomas/kong"
+
+	"github.com/sozercan/a365cli/internal/commands"
+	"github.com/sozercan/a365cli/internal/config"
+	"github.com/sozercan/a365cli/internal/output"
 )
 
-// TestEveryCommandPackageIsRegistered fails when a new service package under
-// internal/commands/ is not imported (and therefore not wired into CLI) here.
-func TestEveryCommandPackageIsRegistered(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, parser.ImportsOnly)
-	if err != nil {
-		t.Fatal(err)
-	}
-	imported := map[string]bool{}
-	for _, imp := range file.Imports {
-		path, _ := strconv.Unquote(imp.Path.Value)
-		imported[path] = true
-	}
-	entries, err := os.ReadDir("internal/commands")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+// TestEveryCommandIsReachable fails when a command group, or a command with a
+// Run method of its own, is not wired into the CLI.
+func TestEveryCommandIsReachable(t *testing.T) {
+	reachable := map[string]bool{}
+	var walk func(node *kong.Node)
+	walk = func(node *kong.Node) {
+		reachable[node.Target.Type().Name()] = true
+		for _, child := range node.Children {
+			walk(child)
 		}
-		pkg := "github.com/sozercan/a365cli/internal/commands/" + entry.Name()
-		if !imported[pkg] {
-			t.Errorf("%s is not registered in main.go CLI", pkg)
+	}
+	walk(parse(t).Model.Node)
+	paths, err := filepath.Glob("internal/commands/*.go")
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("no command files: %v", err)
+	}
+	for _, path := range paths {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, object := range file.Scope.Objects {
+			if object.Kind == ast.Typ && strings.HasSuffix(name, "Cmd") && !reachable[name] {
+				t.Errorf("%s is not part of the CLI", name)
+			}
 		}
 	}
 }
+
+// TestToolDeclarations checks the tags that commands are declared with, which
+// the compiler cannot: a change says what it did, a list has a table, and
+// nothing is printed that was never given.
+func TestToolDeclarations(t *testing.T) {
+	declared := 0
+	var walk func(node *kong.Node, top string)
+	walk = func(node *kong.Node, top string) {
+		for _, child := range node.Children {
+			walk(child, cmp.Or(top, child.Name))
+		}
+		tool := node.Tag.Get("tool")
+		if tool == "" {
+			return
+		}
+		declared++
+		service, ok := config.LookupService(cmp.Or(node.Tag.Get("service"), top))
+		if !ok {
+			t.Errorf("%s: no such service", node.FullPath())
+		}
+		if table := node.Tag.Get("table"); node.Tag.Has("table") && output.Tables[table].Entity == "" {
+			t.Errorf("%s: no table %q", node.FullPath(), table)
+		}
+		// A command that words its summary itself words the outcome as well.
+		isChange := commands.EffectOf(service, tool, nil) != commands.EffectRead
+		if summary := node.Tag.Get("summary"); summary != "" && isChange != node.Tag.Has("done") {
+			t.Errorf("%s: %s is a change: %v, but the command says what was done: %v", node.FullPath(), tool, isChange, node.Tag.Has("done"))
+		}
+	}
+	walk(parse(t).Model.Node, "")
+	if declared < 140 {
+		t.Errorf("found only %d commands that declare a tool", declared)
+	}
+	golden, err := os.ReadFile("testdata/commands.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unfilled := range []string{"<nil>", "%!", "{}] ", "Id}"} {
+		if strings.Contains(string(golden), unfilled) {
+			t.Errorf("a command prints %q", unfilled)
+		}
+	}
+}
+
+// parse returns the command line parser. Building it takes longer than running
+// a command, so tests share one. Parsing resets the values that it read before,
+// but not that they were given.
+func parse(t *testing.T) *kong.Kong {
+	t.Helper()
+	cli, err := sharedParser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var forget func(node *kong.Node)
+	forget = func(node *kong.Node) {
+		for _, flag := range node.Flags {
+			flag.Set = false
+		}
+		for _, arg := range node.Positional {
+			arg.Set = false
+		}
+		for _, child := range node.Children {
+			forget(child)
+		}
+	}
+	forget(cli.Model.Node)
+	return cli
+}
+
+var sharedParser = sync.OnceValues(func() (*kong.Kong, error) {
+	return kong.New(&CLI{}, kong.Name("a365"), kong.Vars{"version": "test"})
+})
 
 // docFiles maps top-level commands whose reference is not docs/<command>.md.
 var docFiles = map[string]string{
@@ -52,10 +133,6 @@ var docFiles = map[string]string{
 // leafCommands returns the visible leaf command paths grouped by top-level command.
 func leafCommands(t *testing.T) map[string][]string {
 	t.Helper()
-	parser, err := kong.New(&CLI{}, kong.Name("a365"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	leaves := map[string][]string{}
 	var walk func(node *kong.Node, top, path string)
 	walk = func(node *kong.Node, top, path string) {
@@ -75,7 +152,7 @@ func leafCommands(t *testing.T) map[string][]string {
 			leaves[top] = append(leaves[top], path)
 		}
 	}
-	walk(parser.Model.Node, "", "")
+	walk(parse(t).Model.Node, "", "")
 	return leaves
 }
 

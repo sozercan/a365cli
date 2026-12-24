@@ -14,7 +14,8 @@ func TestClearPlatformTokenCacheRemovesFilesWithoutLibsecret(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", dir)
 	name := "a365-test-cache"
-	paths := identityServiceArtifactPaths(dir, name)
+	base := filepath.Join(dir, ".IdentityService", name)
+	paths := []string{base, base + ".lockfile"}
 	if err := os.MkdirAll(filepath.Dir(paths[0]), 0o700); err != nil {
 		t.Fatal(err)
 	}

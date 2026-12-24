@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ const (
 )
 
 func TestServiceEndpoint(t *testing.T) {
-	mail := MustService("mail")
+	mail, _ := LookupService("mail")
 	tests := []struct {
 		name    string
 		gateway Gateway
@@ -100,28 +101,18 @@ func TestValidateEndpointURL(t *testing.T) {
 	}
 }
 
-func TestAuthority_Default(t *testing.T) {
-	got := Authority("")
-	if got != DefaultAuthority {
-		t.Errorf("Authority('') = %q, want %q", got, DefaultAuthority)
-	}
-}
-
-func TestAuthority_WithTenant(t *testing.T) {
-	tenantID := "contoso.onmicrosoft.com"
-	got := Authority(tenantID)
-	want := "https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0"
-	if got != want {
-		t.Errorf("Authority(%q) = %q, want %q", tenantID, got, want)
-	}
-}
-
 // Names, aliases, and server names share one namespace, so none may repeat.
 func TestServiceNamesAreUnique(t *testing.T) {
+	if !slices.IsSortedFunc(Services, func(a, b Service) int { return strings.Compare(a.Name, b.Name) }) {
+		t.Error("Services is not in order of name")
+	}
 	owner := map[string]string{}
 	for _, service := range Services {
-		for _, name := range append([]string{service.Name, service.Server}, service.Aliases...) {
+		for _, name := range []string{service.Name, service.Server, service.Alias} {
 			key := strings.ToLower(name)
+			if key == "" {
+				continue
+			}
 			if other, taken := owner[key]; taken && other != service.Name {
 				t.Errorf("%q names both %s and %s", name, other, service.Name)
 			}
@@ -135,14 +126,14 @@ func TestServiceResponseHeaderTimeout(t *testing.T) {
 	t.Setenv("A365_COPILOT_RESPONSE_HEADER_TIMEOUT", "")
 	check := func(what string, wantTeams, wantCopilot time.Duration) {
 		t.Helper()
-		for name, want := range map[string]time.Duration{"teams": wantTeams, "copilot": wantCopilot, "workiq": wantCopilot} {
-			if got := MustService(name).ResponseHeaderTimeout(); got != want {
-				t.Errorf("%s: %s timeout = %v, want %v", what, name, got, want)
+		for service, want := range map[Service]time.Duration{DASearch: wantTeams, Copilot: wantCopilot, WorkIQ: wantCopilot} {
+			if got := service.ResponseHeaderTimeout(); got != want {
+				t.Errorf("%s: %s timeout = %v, want %v", what, service.Name, got, want)
 			}
 		}
 	}
 
-	check("defaults", DefaultMCPResponseHeaderTimeout, DefaultCopilotResponseHeaderTimeout)
+	check("defaults", time.Minute, 5*time.Minute)
 	t.Setenv("A365_MCP_RESPONSE_HEADER_TIMEOUT", "90s")
 	check("general override", 90*time.Second, 90*time.Second)
 	t.Setenv("A365_COPILOT_RESPONSE_HEADER_TIMEOUT", "3m")
@@ -151,7 +142,7 @@ func TestServiceResponseHeaderTimeout(t *testing.T) {
 	check("no Copilot timeout", 90*time.Second, 0)
 	t.Setenv("A365_MCP_RESPONSE_HEADER_TIMEOUT", "invalid")
 	t.Setenv("A365_COPILOT_RESPONSE_HEADER_TIMEOUT", "invalid")
-	check("invalid overrides", DefaultMCPResponseHeaderTimeout, DefaultCopilotResponseHeaderTimeout)
+	check("invalid overrides", time.Minute, 5*time.Minute)
 }
 
 func TestLookupService(t *testing.T) {
@@ -180,13 +171,13 @@ func TestLookupService(t *testing.T) {
 // Another gateway replaces the agent365 one only; Work IQ must never be routed
 // there, or that gateway would receive Work IQ tokens.
 func TestWorkIQEndpointIgnoresGateway(t *testing.T) {
-	workIQ, gateway := MustService("workiq"), Gateway{ServersURL: "https://private-gateway.example.com/agents/servers/"}
+	gateway := Gateway{ServersURL: "https://private-gateway.example.com/agents/servers/"}
 	t.Setenv("A365_WORKIQ_ENDPOINT", "")
-	if got, err := workIQ.Endpoint(gateway); err != nil || got != DefaultWorkIQEndpoint {
-		t.Errorf("Endpoint() = %q, %v; want %q", got, err, DefaultWorkIQEndpoint)
+	if got, err := WorkIQ.Endpoint(gateway); err != nil || got != workIQEndpoint {
+		t.Errorf("Endpoint() = %q, %v; want %q", got, err, workIQEndpoint)
 	}
 	t.Setenv("A365_WORKIQ_ENDPOINT", "https://workiq.example.com/mcp")
-	if got, err := workIQ.Endpoint(gateway); err != nil || got != "https://workiq.example.com/mcp" {
+	if got, err := WorkIQ.Endpoint(gateway); err != nil || got != "https://workiq.example.com/mcp" {
 		t.Errorf("Endpoint() = %q, %v; want the A365_WORKIQ_ENDPOINT override", got, err)
 	}
 }

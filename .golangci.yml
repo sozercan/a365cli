@@ -1,10 +1,67 @@
 version: "2"
 
+# Rules that catch what generated and hastily edited code gets wrong: cases
+# nobody handles, errors that vanish, assertions that panic, and branching that
+# nobody can follow. Functions are held to how complex they are, not to how long
+# they are: a line cap only splits them into helpers that make no sense alone.
 linters:
   default: standard
+  enable:
+    # Closed sets stay closed: every enum value and union member is handled.
+    - exhaustive
+    - gochecksumtype
+    # Errors keep their chain, and are not dropped or confused with nil.
+    - errorlint
+    - nilerr
+    - nilnesserr
+    - errname
+    # Types are checked before they are used.
+    - forcetypeassert
+    # Dead, repeated, or needless code.
+    - dupl
+    - ineffassign
+    - unconvert
+    - unparam
+    - wastedassign
+    # Complexity.
+    - cyclop
+    - gocognit
+    - nestif
+    # What the standard library and current Go already do.
+    - copyloopvar
+    - intrange
+    - modernize
+    - perfsprint
+    - usestdlibvars
+    # Resources and contexts.
+    - bodyclose
+    - noctx
+    # A suppression names its rule and says why.
+    - nolintlint
   disable:
     - errcheck
+  settings:
+    cyclop:
+      max-complexity: 15
+    dupl:
+      threshold: 120
+    exhaustive:
+      default-signifies-exhaustive: true
+    gocognit:
+      min-complexity: 20
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    perfsprint:
+      strconcat: false
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [cyclop, dupl, forcetypeassert, gocognit, noctx]
+      # Arguments implement preparer, which can refuse them; most have no reason to.
+      - text: '\.prepare - result 0 \(error\) is always nil'
+        linters: [unparam]
 
 issues:
-  exclude-dirs:
-    - testdata
+  max-issues-per-linter: 0
+  max-same-issues: 0

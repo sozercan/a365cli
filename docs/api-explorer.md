@@ -102,4 +102,5 @@ If `api discover` shows a server not in the CLI:
 1. Add it to `Services` in `internal/config/service.go`: `{Name: "myservice", Server: "mcp_MyServer"}`
 2. Probe it: `a365 api tools myservice`
 3. Add its schemas to the snapshot: `a365 api coverage --write myservice`, and classify its tools in `internal/commands/effects.go`
-4. If it has tools, add a command package modelled on an existing service; `make check` flags missing registration, docs, safety guards, or arguments that do not match the snapshot
+4. If it has tools, declare a command for each in `internal/commands`, modelled on an existing service. A command is a `Tool[A]` field: the struct `A` is what it takes and sends, and its tags name the tool and say what to print. Add the group to `CLI` in `main.go`, under the service's name
+5. Record what the commands send and print: `go test . -run Golden -update`, and review the diff of `testdata/commands.golden`. `make check` flags missing registration, docs, or confirmation, and arguments that do not match the snapshot
