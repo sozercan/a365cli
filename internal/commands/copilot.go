@@ -121,36 +121,48 @@ func fetchCopilotAgents(ctx *Context) (catalog, []object, error) {
 }
 
 func copilotAgents(rows []object) (catalog, []object) {
+	type listing struct {
+		key, selector string
+		row           object
+	}
 	agents := catalog{list: "a365 copilot agents"}
-	var described []object
+	seen := make(map[agent]bool, len(rows))
+	counts := make(map[string]int, len(rows))
+	var listings []listing
 	for _, raw := range rows {
-		row, field := object{}, map[string]string{}
-		for _, key := range []string{"name", "selector", "agentId", "titleId", "titleName", "type", "developerName", "description", "version", "acquisitionState"} {
-			field[key] = strings.TrimSpace(fmt.Sprint(cmp.Or(raw[key], any(""))))
-			row[key] = field[key]
+		field := func(key string) string { return strings.TrimSpace(fmt.Sprint(cmp.Or(raw[key], any("")))) }
+		titleName := field("titleName")
+		a := agent{ID: cmp.Or(field("selector"), field("agentId")), TitleID: field("titleId")}
+		a.Name = cmp.Or(field("name"), titleName, a.ID, a.TitleID)
+		// A selector identifies an agent within a title. If either is missing,
+		// the name is also part of the identity.
+		identity := a
+		if a.TitleID != "" && a.ID != "" {
+			identity.Name = ""
 		}
-		a := agent{ID: cmp.Or(field["selector"], field["agentId"]), TitleID: field["titleId"]}
-		a.Name = cmp.Or(field["name"], field["titleName"], a.ID, a.TitleID)
-		// A title can hold several agents, so it does not identify one: the
-		// selector does, within it. Agents without one are told apart by name.
-		isKnown := func(b agent) bool {
-			return b.TitleID == a.TitleID && b.ID == a.ID && (b.Name == a.Name || a.TitleID != "" && a.ID != "")
+		if a.Name == "" || seen[identity] {
+			continue
 		}
-		if a.Name != "" && !slices.ContainsFunc(agents.agents, isKnown) {
-			row["name"], row["selector"], row["agentId"] = a.Name, a.ID, a.ID
-			agents.agents, described = append(agents.agents, a), append(described, row)
+		seen[identity] = true
+		if a.ID != "" {
+			counts[a.ID]++
 		}
+		agents.agents = append(agents.agents, a)
+		row := object{
+			"name": a.Name, "selector": a.ID, "agentId": a.ID, "titleId": a.TitleID, "titleName": titleName,
+			"type": field("type"), "developerName": field("developerName"), "description": field("description"),
+			"version": field("version"), "acquisitionState": field("acquisitionState"),
+		}
+		listings = append(listings, listing{strings.ToLower(a.Name + "\n" + a.TitleID), a.ID, row})
 	}
-	for i, a := range agents.agents {
-		uses := agents.uses(a.ID)
-		maps.Copy(described[i], object{
-			"sharedSelectorCount": uses, "sharedSelector": uses > 1, "targetable": uses == 1,
-			"status": [...]string{"missing", "ok", "shared"}[min(uses, 2)],
-		})
+	slices.SortStableFunc(listings, func(a, b listing) int { return strings.Compare(a.key, b.key) })
+	var described []object
+	for _, l := range listings {
+		uses := counts[l.selector]
+		l.row["sharedSelectorCount"], l.row["sharedSelector"] = uses, uses > 1
+		l.row["targetable"] = uses == 1
+		l.row["status"] = [...]string{"missing", "ok", "shared"}[min(uses, 2)]
+		described = append(described, l.row)
 	}
-	slices.SortStableFunc(described, func(a, b object) int {
-		key := func(row object) string { return strings.ToLower(fmt.Sprint(row["name"], "\n", row["titleId"])) }
-		return strings.Compare(key(a), key(b))
-	})
 	return agents, described
 }

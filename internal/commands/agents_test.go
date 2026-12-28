@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -63,5 +64,64 @@ func TestCopilotAgents(t *testing.T) {
 	}
 	if rows[0]["description"] != "first" || rows[1]["titleName"] != "Beta" || rows[2]["developerName"] != "Contoso" || rows[2]["version"] != "2" {
 		t.Errorf("rows = %v, want what the catalog says", rows)
+	}
+}
+
+func TestCopilotAgentsIdentityAndOrder(t *testing.T) {
+	agents, rows := copilotAgents([]object{
+		{"name": "Twin", "selector": "z", "titleId": "pkg"},
+		{"name": "Rename", "agentId": " z ", "titleId": "pkg"},
+		{"name": "twin", "selector": "a", "titleId": "PKG"},
+		{"name": "Twin", "selector": "Z", "titleId": "pkg"},
+		{"name": "Twin", "selector": "z"},
+		{"name": "Twin", "agentId": "z"},
+		{"name": "twin", "selector": "z"},
+		{"name": "Alpha"}, {"titleName": " Alpha "},
+		{"name": "Alpha", "titleId": "pkg"}, {"name": "Alpha", "titleId": "pkg"},
+	})
+	// Lookup stays in input order. A name distinguishes agents if either ID is missing.
+	want := []agent{
+		{Name: "Twin", ID: "z", TitleID: "pkg"},
+		{Name: "twin", ID: "a", TitleID: "PKG"},
+		{Name: "Twin", ID: "Z", TitleID: "pkg"},
+		{Name: "Twin", ID: "z"}, {Name: "twin", ID: "z"},
+		{Name: "Alpha"}, {Name: "Alpha", TitleID: "pkg"},
+	}
+	if !slices.Equal(agents.agents, want) {
+		t.Fatalf("agents = %+v, want %+v", agents.agents, want)
+	}
+	// Listing sorts by lowercased name and title, retaining input order for ties.
+	var got []string
+	for _, row := range rows {
+		got = append(got, fmt.Sprintf("%s/%s/%s", row["name"], row["titleId"], row["selector"]))
+		if row["sharedSelector"] != (row["selector"] == "z") || row["sharedSelectorCount"] != agents.uses(row["selector"].(string)) {
+			t.Errorf("wrong selector usage: %v", row)
+		}
+	}
+	if !slices.Equal(got, []string{"Alpha//", "Alpha/pkg/", "Twin//z", "twin//z", "Twin/pkg/z", "twin/PKG/a", "Twin/pkg/Z"}) {
+		t.Errorf("unexpected listing order: %v", got)
+	}
+}
+
+func BenchmarkCopilotAgents(b *testing.B) {
+	for _, n := range []int{20, 500, 2000, 10000} {
+		b.Run(fmt.Sprintf("rows=%d", n), func(b *testing.B) {
+			rows := make([]object, n)
+			for i := range rows {
+				rows[i] = object{
+					"titleId":     fmt.Sprintf("package-%06d", i),
+					"name":        fmt.Sprintf("Research Assistant %06d", (i*7919)%n),
+					"selector":    fmt.Sprintf("agent-%06d", i),
+					"description": strings.Repeat("Description ", 8),
+				}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				agents, described := copilotAgents(rows)
+				if len(agents.agents) != n || len(described) != n {
+					b.Fatalf("got %d agents, %d descriptions; want %d each", len(agents.agents), len(described), n)
+				}
+			}
+		})
 	}
 }
