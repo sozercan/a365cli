@@ -65,13 +65,13 @@ func (f *Formatter) PrintPage(table Table, page Page) error {
 			out["nextLink"] = page.Next
 		}
 		return f.writeJSON(out)
-	case f.Format == FormatPlain:
-		renderTSV(f.Writer, table.Columns, page.Rows)
-	default:
-		renderTable(f.Writer, table.Columns, page.Rows)
+	}
+	if err := f.writeRows(table.Columns, page.Rows); err != nil {
+		return err
 	}
 	if page.More() {
-		fmt.Fprintf(cmp.Or[io.Writer](f.Notes, os.Stderr), "Showing %d %s; there are more.\n", len(page.Rows), table.Entity)
+		_, err := fmt.Fprintf(cmp.Or[io.Writer](f.Notes, os.Stderr), "Showing %d %s; there are more.\n", len(page.Rows), table.Entity)
+		return err
 	}
 	return nil
 }
