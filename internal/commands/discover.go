@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -57,13 +58,14 @@ type catalogServer struct {
 	Audience            string `json:"audience"`
 }
 
-func (s catalogServer) name() string { return cmp.Or(s.MCPServerName, s.Name, s.MCPServerUniqueName) }
+func (s *catalogServer) name() string { return cmp.Or(s.MCPServerName, s.Name, s.MCPServerUniqueName) }
 
 // parseCatalog reads the catalog, which is a list of servers or an object
 // holding one.
 func parseCatalog(body []byte) ([]catalogServer, error) {
 	var servers []catalogServer
-	if json.Unmarshal(body, &servers) == nil {
+	// An array decode would scan the entire wrapper before rejecting it.
+	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) && json.Unmarshal(body, &servers) == nil {
 		return servers, nil
 	}
 	var lists map[string]json.RawMessage
@@ -85,12 +87,17 @@ func discoverRows(servers []catalogServer, all bool) []object {
 	for _, service := range config.Services {
 		aliases[service.Server] = service.Name
 	}
-	slices.SortStableFunc(servers, func(a, b catalogServer) int { return strings.Compare(a.name(), b.name()) })
-	var rows []object
-	for _, s := range servers {
-		if all || !config.IsCustomServer(s.name()) {
-			rows = append(rows, object{"name": s.name(), "service": aliases[s.name()], "url": cmp.Or(s.URL, s.Endpoint), "scope": s.Scope, "audience": s.Audience})
+	var visible []*catalogServer
+	for i := range servers {
+		if all || !config.IsCustomServer(servers[i].name()) {
+			visible = append(visible, &servers[i])
 		}
+	}
+	slices.SortStableFunc(visible, func(a, b *catalogServer) int { return strings.Compare(a.name(), b.name()) })
+	rows := make([]object, len(visible))
+	for i, s := range visible {
+		name := s.name()
+		rows[i] = object{"name": name, "service": aliases[name], "url": cmp.Or(s.URL, s.Endpoint), "scope": s.Scope, "audience": s.Audience}
 	}
 	return rows
 }

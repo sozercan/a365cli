@@ -243,7 +243,7 @@ func TestParseCatalog(t *testing.T) {
 			t.Errorf("%s: row = %v", body, row)
 		}
 	}
-	for _, body := range []string{`{"error":"x"}`, `not json`} {
+	for _, body := range []string{`{"error":"x"}`, `not json`, `{"mcpServers":null}`, `{"McpServers":[]}`, `{"servers":[}`, `[1]`} {
 		if got, err := parseCatalog([]byte(body)); err == nil {
 			t.Errorf("parseCatalog(%s) = %+v, want an error", body, got)
 		}
@@ -251,5 +251,39 @@ func TestParseCatalog(t *testing.T) {
 	custom := []catalogServer{{Name: "OOB_0001"}, {Name: "mcp_JiraServer"}}
 	if some, all := discoverRows(custom, false), discoverRows(custom, true); len(some) != 1 || some[0]["service"] != "" || len(all) != 2 {
 		t.Errorf("rows = %v, with --all %v; want custom servers hidden", some, all)
+	}
+}
+
+func TestParseCatalogPreference(t *testing.T) {
+	for _, body := range []string{
+		" \n\t" + `{"value":[],"servers":[],"mcpServers":[{"name":"first"}],"McpServers":[]}`,
+		`{"value":[],"servers":[{"name":"first"}],"mcpServers":null}`,
+		`{"mcpServers":{},"servers":[1],"value":[{"name":"first"}]}`,
+	} {
+		got, err := parseCatalog([]byte(body))
+		if err != nil || len(got) != 1 || got[0].name() != "first" {
+			t.Errorf("parseCatalog(%s) = %+v, %v; want first", body, got, err)
+		}
+	}
+	if got, err := parseCatalog([]byte(`null`)); err != nil || got != nil {
+		t.Errorf("parseCatalog(null) = %+v, %v; want nil, nil", got, err)
+	}
+}
+
+func TestDiscoverStableOrder(t *testing.T) {
+	servers := []catalogServer{
+		{Name: "Z", URL: "last"},
+		{MCPServerUniqueName: "A", URL: "first"},
+		{MCPServerName: "OOB_custom", Name: "B", URL: "custom"},
+		{Name: "A", Endpoint: "second"},
+	}
+	for all, want := range map[bool]string{false: "first second last", true: "first second custom last"} {
+		var urls []string
+		for _, row := range discoverRows(servers, all) {
+			urls = append(urls, row["url"].(string))
+		}
+		if got := strings.Join(urls, " "); got != want {
+			t.Errorf("all=%v: got %q, want %q", all, got, want)
+		}
 	}
 }
