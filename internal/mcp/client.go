@@ -6,16 +6,19 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sozercan/a365cli/internal/config"
@@ -55,6 +58,7 @@ func NewClient(endpoint string, tokens TokenProvider, responseHeaderTimeout time
 		timeout:  responseHeaderTimeout,
 		http: &http.Client{
 			Transport: &http.Transport{
+				ForceAttemptHTTP2:     true, // custom DialContext disables automatic negotiation
 				DialContext:           (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
 				TLSHandshakeTimeout:   10 * time.Second,
 				IdleConnTimeout:       30 * time.Second,
@@ -228,8 +232,10 @@ func (c *Client) sendOnce(ctx context.Context, method string, params any) (*Resu
 		rpc, err = parseSSE(resp.Body, id)
 	} else {
 		err = json.NewDecoder(resp.Body).Decode(rpc)
-		// Reach the end of the body, so that the connection can be reused.
-		readFor(100*time.Millisecond, resp.Body)
+		// HTTP/1 needs EOF for reuse. On HTTP/2, Close ends just this stream.
+		if resp.ProtoMajor != 2 {
+			readFor(100*time.Millisecond, resp.Body)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -279,6 +285,9 @@ func (c *Client) exchange(ctx context.Context, method string, body []byte, idemp
 		if err != nil {
 			return nil, fmt.Errorf("create request: %w", err)
 		}
+		if !idempotent && req.URL.Scheme == "https" {
+			req = preventHTTP2Replay(req)
+		}
 		req.Header = header
 		resp, err := c.check(c.http.Do(req))
 		if err == nil || attempt == c.maxRetries || !isTransient(err, idempotent) {
@@ -295,6 +304,25 @@ func (c *Client) exchange(ctx context.Context, method string, body []byte, idemp
 		case <-time.After(delay):
 		}
 	}
+}
+
+// Go 1.26's HTTP/2 transport can replay a POST on a peer PROTOCOL_ERROR
+// even after the server read it. Keep GetBody for HTTP/1, where the transport
+// can safely retry if it wrote nothing to a stale connection.
+func preventHTTP2Replay(req *http.Request) *http.Request {
+	var http1 atomic.Bool
+	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		conn, ok := info.Conn.(*tls.Conn)
+		http1.Store(ok && conn.ConnectionState().NegotiatedProtocol != "h2")
+	}}
+	getBody := req.GetBody
+	req.GetBody = func() (io.ReadCloser, error) {
+		if !http1.Load() {
+			return nil, errors.New("refusing to replay MCP tool call over HTTP/2")
+		}
+		return getBody()
+	}
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 }
 
 // check turns the outcome of a request into a 200 response or an error.
