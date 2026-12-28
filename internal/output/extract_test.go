@@ -2,6 +2,8 @@ package output
 
 import (
 	"encoding/json"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sozercan/a365cli/internal/mcp"
@@ -24,12 +26,15 @@ func TestExtractContent(t *testing.T) {
 		"the first JSON":                  {texts("Done.", `{"id":"1"}`, `{"id":"2"}`), `{"id":"1"}`},
 		"an object after a status":        {texts("Retrieved.\n{\"value\":[]}"), `{"value":[]}`},
 		"an array after a status":         {texts("Done.\n[{\"id\":\"1\"}]"), `{"items":[{"id":"1"}]}`},
+		"array after a broken object":     {texts("Done.\n{bad\n[1]"), `{"items":[1]}`},
+		"only the first object is tried":  {texts("Done.\n{bad\n{}"), `{"message":"Done.\n{bad\n{}"}`},
 		"text":                            {texts("Message sent.", "Bye."), `{"message":"Message sent.\nBye."}`},
 		"broken JSON":                     {texts("[\n{\"id\":\"1\"}"), `{"message":"[\n{\"id\":\"1\"}"}`},
 		"a number out of range":           {texts(`{"id":"1","size":1e999}`), `{"message":"{\"id\":\"1\",\"size\":1e999}"}`},
 		"an inner response":               {texts(`{"rawResponse":"{\"value\":[]}","message":"ok"}`), `{"value":[]}`},
 		"an inner response of plain text": {texts(`{"rawResponse":"not json"}`), `{"rawResponse":"not json"}`},
 		"an inner null":                   {texts(`{"rawResponse":"null"}`), `{"rawResponse":"null"}`},
+		"an empty inner response":         {texts(`{"rawResponse":""}`), `{"rawResponse":""}`},
 		"an inner object":                 {texts(`{"rawResponse":{"id":"1"}}`), `{"rawResponse":{"id":"1"}}`},
 		// Work IQ returns results only as structured content.
 		"structured":                   {&mcp.Result{StructuredContent: object{"id": "m1"}}, `{"id":"m1"}`},
@@ -44,6 +49,31 @@ func TestExtractContent(t *testing.T) {
 		if tt.want == "" && err == nil || tt.want != "" && (err != nil || string(got) != tt.want) {
 			t.Errorf("%s: %s, %v; want %s", name, got, err, tt.want)
 		}
+	}
+}
+
+func BenchmarkExtractContent(b *testing.B) {
+	b.Run("Structured", func(b *testing.B) {
+		result := &mcp.Result{StructuredContent: object{"id": "1"}}
+		b.ReportAllocs()
+		for b.Loop() {
+			ExtractContent(result)
+		}
+	})
+	for _, n := range []int{20, 5000} {
+		b.Run("Status/"+strconv.Itoa(n), func(b *testing.B) {
+			row := `{"id":"1","bodyPreview":"` + strings.Repeat("x", 620) + `"}`
+			text := "Done.\n" + `{"value":[` + strings.Repeat(row+",", n-1) + row + `]}`
+			result := &mcp.Result{Content: []mcp.Content{{Type: "text", Text: text}}}
+			data, err := ExtractContent(result)
+			if err != nil || len(ToRows(data, "value")) != n {
+				b.Fatal("invalid status response", err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				ExtractContent(result)
+			}
+		})
 	}
 }
 
