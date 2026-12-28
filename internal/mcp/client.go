@@ -351,7 +351,7 @@ func isTransient(err error, idempotent bool) bool {
 // skipping keep-alives, notifications, and responses to others.
 func parseSSE(r io.Reader, id int) (*jsonRPCResponse, error) {
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 1<<20), 10<<20)
+	scanner.Buffer(nil, 10<<20)
 	var event []byte
 	for more := true; more; {
 		more = scanner.Scan()
