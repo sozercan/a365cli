@@ -84,7 +84,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if c.initialized {
 		return nil
 	}
-	if sid := LoadSession(c.endpoint); sid != "" {
+	if sid := loadSession(ctx, c.endpoint); sid != "" {
 		c.sessionID, c.initialized = sid, true
 		c.Log("--- MCP reusing cached session for %s", endpointForLog(c.endpoint))
 		return nil
@@ -103,7 +103,7 @@ func (c *Client) handshake(ctx context.Context) error {
 	}
 	c.initialized = true
 	if c.sessionID != "" {
-		SaveSession(c.endpoint, c.sessionID)
+		cacheSession(ctx, c.endpoint, c.sessionID)
 	}
 	return nil
 }
@@ -169,7 +169,7 @@ func (c *Client) send(ctx context.Context, method string, params any) (*Result, 
 	}
 	c.Log("--- MCP session invalid, re-initializing for %s", endpointForLog(c.endpoint))
 	c.sessionID = ""
-	ClearSession(c.endpoint)
+	cacheSession(ctx, c.endpoint, "")
 	if err := c.handshake(ctx); err != nil {
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -36,15 +37,15 @@ func lookupService(name string) (config.Service, error) {
 const noTools = "lists no tools (not found, or not available to this account)"
 
 // listTools fetches a server's live tool list.
-func listTools(ctx *Context, service config.Service) ([]mcp.ToolInfo, error) {
-	client, err := ctx.client(service)
+func (c *Context) listTools(ctx context.Context, service config.Service) ([]mcp.ToolInfo, error) {
+	client, err := c.client(service)
 	if err != nil {
 		return nil, err
 	}
-	if err := client.Initialize(ctx.Ctx); err != nil {
+	if err := client.Initialize(ctx); err != nil {
 		return nil, fmt.Errorf("initialize: %w", err)
 	}
-	tools, err := client.ListTools(ctx.Ctx)
+	tools, err := client.ListTools(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list tools: %w", err)
 	}
@@ -65,6 +66,7 @@ func listServiceTools(ctx *Context, services []config.Service) ([]serviceTools, 
 			return nil, err
 		}
 	}
+	probeCtx, flush := mcp.BatchSessions(ctx.Ctx)
 	// Cover the 25 configured services in two waves without unbounded
 	// fan-out for larger custom catalogs.
 	slots := make(chan struct{}, 13)
@@ -74,10 +76,11 @@ func listServiceTools(ctx *Context, services []config.Service) ([]serviceTools, 
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			results[i].tools, results[i].err = listTools(ctx, service)
+			results[i].tools, results[i].err = ctx.listTools(probeCtx, service)
 		})
 	}
 	wg.Wait()
+	flush()
 	return results, nil
 }
 
@@ -120,7 +123,7 @@ func (c *APIToolsCmd) Run(ctx *Context) error {
 	if err != nil {
 		return err
 	}
-	tools, err := listTools(ctx, service)
+	tools, err := ctx.listTools(ctx.Ctx, service)
 	if err != nil {
 		return err
 	}

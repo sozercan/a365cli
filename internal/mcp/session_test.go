@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sozercan/a365cli/internal/config"
@@ -67,5 +68,69 @@ func TestSessionCacheSurvivesCorruptFile(t *testing.T) {
 		if got := LoadSession(server1); got != "new" {
 			t.Errorf("after %v: session = %q", contents, got)
 		}
+	}
+}
+
+func TestBatchSessionsExpiresDuringProbe(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		SaveSession(server1, "old")
+		SaveTools(server1, []ToolInfo{{Name: "old"}})
+		ctx, flush := BatchSessions(t.Context())
+		if got := loadSession(ctx, server1); got != "old" {
+			t.Fatalf("initial session = %q", got)
+		}
+		time.Sleep(cacheTTL / 2)
+		cacheSession(ctx, server2, "new")
+		time.Sleep(cacheTTL / 2)
+		if got := loadSession(ctx, server1); got != "" {
+			t.Errorf("late probe reused expired session %q", got)
+		}
+		flush()
+		if LoadTools(server1) != nil || LoadSession(server2) != "new" {
+			t.Error("expected only the new session to remain")
+		}
+		time.Sleep(cacheTTL / 2)
+		if LoadSession(server2) != "" {
+			t.Error("flush extended the session lifetime")
+		}
+	})
+}
+
+func TestBatchSessionsDefersToConcurrentChanges(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx, flush := BatchSessions(t.Context())
+	cacheSession(ctx, server1, "pending")
+	ClearSessions() // even a logout with no file invalidates pending sessions
+	flush()
+	if got := LoadSession(server1); got != "" {
+		t.Errorf("session after logout = %q", got)
+	}
+
+	SaveSession(server1, "old")
+	ctx, flush = BatchSessions(t.Context())
+	cacheSession(ctx, server1, "pending")
+	ClearSession(server1)
+	if got := loadSession(ctx, server1); got != "" {
+		t.Errorf("late probe reused cleared session %q", got)
+	}
+	flush()
+	if got := LoadSession(server1); got != "" {
+		t.Errorf("flush restored cleared session %q", got)
+	}
+
+	SaveSession(server1, "old")
+	ctx, flush = BatchSessions(t.Context())
+	cacheSession(ctx, server1, "")
+	// Replace the file directly, as another CLI process would.
+	expires := time.Now().Add(cacheTTL)
+	if err := config.WriteFile(sessionFile, map[string]endpointCache{
+		server1: {SessionID: "newer", ExpiresAt: expires, Tools: []ToolInfo{{Name: "newer"}}, ToolsExpiresAt: expires},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	flush()
+	if got, tools := LoadSession(server1), LoadTools(server1); got != "newer" || len(tools) != 1 || tools[0].Name != "newer" {
+		t.Errorf("flush overwrote concurrent update: session %q, tools %v", got, tools)
 	}
 }

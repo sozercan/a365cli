@@ -52,6 +52,71 @@ func TestServersProbeKeepsOrder(t *testing.T) {
 	}
 }
 
+func TestListServiceToolsBatchesSessions(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var rejected atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		id := r.Header.Get("Mcp-Session-Id")
+		switch {
+		case req.Method == "initialize":
+			if id != "" {
+				t.Errorf("initialize sent session %q", id)
+			}
+			if r.URL.Path == "/failed/" {
+				http.Error(w, "failed", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Mcp-Session-Id", "new")
+			fmt.Fprint(w, `{"result":{}}`)
+		case req.Method != "tools/list":
+			t.Errorf("unexpected request %s", req.Method)
+		case id == "old":
+			rejected.Add(1)
+			http.Error(w, "unknown session", http.StatusNotFound)
+		case id != "new":
+			t.Errorf("tools/list sent session %q", id)
+		case r.URL.Path == "/cut/":
+			fmt.Fprint(w, `{"result":`)
+		default:
+			if got := mcp.LoadSession("http://" + r.Host + r.URL.Path); got != "old" {
+				t.Errorf("cache changed before probe finished: %q", got)
+			}
+			fmt.Fprint(w, `{"result":{"tools":[{"name":"live"}]}}`)
+		}
+	}))
+	defer srv.Close()
+	ctx := &Context{Ctx: t.Context(), Gateway: config.Gateway{ServersURL: srv.URL},
+		Tokens: map[config.SignIn]mcp.TokenProvider{config.GatewaySignIn: staticToken("gateway")}}
+	services := []config.Service{{Name: "ok", Server: "ok"}, {Name: "failed", Server: "failed"}, {Name: "cut", Server: "cut"}}
+	for _, path := range []string{"/ok/", "/failed/"} {
+		mcp.SaveSession(srv.URL+path, "old")
+	}
+	mcp.SaveTools(srv.URL+"/ok/", []mcp.ToolInfo{{Name: "cached"}})
+	results, err := listServiceTools(ctx, services)
+	if err != nil || len(results) != 3 {
+		t.Fatalf("results: %v, %v", results, err)
+	}
+	if rejected.Load() != 2 || results[0].err != nil || len(results[0].tools) != 1 || results[0].tools[0].Name != "live" {
+		t.Errorf("rejected %d sessions, first probe = %+v", rejected.Load(), results[0])
+	}
+	if results[1].err == nil || !strings.Contains(results[1].err.Error(), "initialize: HTTP 400") || results[2].err == nil || !strings.Contains(results[2].err.Error(), "list tools: unexpected EOF") {
+		t.Errorf("probe errors: %v, %v", results[1].err, results[2].err)
+	}
+	for path, want := range map[string]string{"/ok/": "new", "/failed/": "", "/cut/": "new"} {
+		if got := mcp.LoadSession(srv.URL + path); got != want {
+			t.Errorf("%s session = %q, want %q", path, got, want)
+		}
+	}
+	if tools := mcp.LoadTools(srv.URL + "/ok/"); len(tools) != 1 || tools[0].Name != "cached" {
+		t.Errorf("probe changed cached tools: %v", tools)
+	}
+}
+
 func TestListServiceToolsConcurrencyLimit(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	synctest.Test(t, func(t *testing.T) {
