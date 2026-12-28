@@ -104,16 +104,32 @@ func chatTopic(row map[string]any) string {
 	return strings.Join(names, ", ")
 }
 
+// eventZones caches a page's locations, including nil for unknown names. Cache
+// the location rather than an offset, since events can straddle a DST change.
+type eventZones map[string]*time.Location
+
+func (zones eventZones) location(name string) *time.Location {
+	if name == "" {
+		return nil
+	}
+	loc, ok := zones[name]
+	if !ok {
+		loc, _ = time.LoadLocation(name)
+		zones[name] = loc
+	}
+	return loc
+}
+
 // eventStart returns when a calendar event starts. An all-day event is on its
 // date wherever it is seen, so its midnight must not be converted between zones.
-func eventStart(row map[string]any) string {
+func (zones eventZones) eventStart(row map[string]any) string {
 	start := cmp.Or(row["start"], row["startDateTime"])
 	if row["isAllDay"] == true {
 		wall, _ := wallClock(start)
 		date, _, _ := strings.Cut(wall, "T")
 		return date
 	}
-	return formatEventTime(start)
+	return zones.formatEventTime(start)
 }
 
 // wallClock splits a time that Microsoft Graph gives as a wall-clock time beside
@@ -130,7 +146,7 @@ func wallClock(v any) (wall, zone string) {
 // also names zones the Windows way ("Pacific Standard Time"), which cannot be
 // converted here; the zone is then shown with the time, since the time means
 // nothing without it.
-func formatEventTime(v any) string {
+func (zones eventZones) formatEventTime(v any) string {
 	const layout, wallLayout = "2006-01-02 15:04", "2006-01-02T15:04:05" // the latter accepts fractions too
 	wall, zone := wallClock(v)
 	if t, err := time.Parse(time.RFC3339, wall); err == nil {
@@ -140,7 +156,7 @@ func formatEventTime(v any) string {
 	if _, isEvent := v.(map[string]any); err != nil || !isEvent {
 		return wall
 	}
-	if loc, err := time.LoadLocation(zone); err == nil && zone != "" {
+	if loc := zones.location(zone); loc != nil {
 		t, _ = time.ParseInLocation(wallLayout, wall, loc)
 		return t.Local().Format(layout)
 	}

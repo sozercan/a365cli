@@ -66,9 +66,9 @@ func (f *Formatter) PrintPage(table Table, page Page) error {
 		}
 		return f.writeJSON(out)
 	case f.Format == FormatPlain:
-		renderTSV(f.Writer, table.Columns, page.Rows)
+		renderTSV(f.Writer, table.pageColumns(), page.Rows)
 	default:
-		renderTable(f.Writer, table.Columns, page.Rows)
+		renderTable(f.Writer, table.pageColumns(), page.Rows)
 	}
 	if page.More() {
 		fmt.Fprintf(cmp.Or[io.Writer](f.Notes, os.Stderr), "Showing %d %s; there are more.\n", len(page.Rows), table.Entity)
