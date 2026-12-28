@@ -72,7 +72,7 @@ func formatTime(s string) string {
 // sender names who sent a Teams message.
 func sender(row map[string]any) string { return getString(nested(row, "from"), "displayName") }
 
-func body(row map[string]any) string { return stripHTML(getString(nested(row, "body"), "content")) }
+func body(row map[string]any) string { return getString(nested(row, "body"), "content") }
 
 // person extracts the name, or else the address, of a mail or calendar
 // participant ({emailAddress: {name, address}}).
@@ -177,22 +177,41 @@ func taskPriority(row map[string]any) string {
 
 // htmlRules turn HTML, with Teams' own markup, into text. They apply in order.
 var htmlRules = []struct {
+	required    string
 	pattern     *regexp.Regexp
 	replacement string
 }{
-	{regexp.MustCompile(`<emoji[^>]*\balt="([^"]*)"[^>]*>.*?</emoji>`), "$1"}, // the emoji itself
-	{regexp.MustCompile(`<attachment[^>]*>.*?</attachment>`), "[attachment]"},
-	{regexp.MustCompile(`<systemEventMessage[^>]*/>`), ""}, // join and leave events
-	{regexp.MustCompile(`<img[^>]*\balt="([^"]*)"[^>]*>`), "[$1]"},
-	{regexp.MustCompile(`<a[^>]*>(.*?)</a>`), "$1"},
-	{regexp.MustCompile(`<codeblock[^>]*><code>|</code></codeblock>`), ""},
-	{regexp.MustCompile(`<[^>]*>`), " "}, // a space, to keep words apart
+	{"<emoji", regexp.MustCompile(`<emoji[^>]*\balt="([^"]*)"[^>]*>.*?</emoji>`), "$1"}, // the emoji itself
+	{"<attachment", regexp.MustCompile(`<attachment[^>]*>.*?</attachment>`), "[attachment]"},
+	{"<systemEventMessage", regexp.MustCompile(`<systemEventMessage[^>]*/>`), ""}, // join and leave events
+	{"<img", regexp.MustCompile(`<img[^>]*\balt="([^"]*)"[^>]*>`), "[$1]"},
+	{"<a", regexp.MustCompile(`<a[^>]*>(.*?)</a>`), "$1"},
+	{"codeblock", regexp.MustCompile(`<codeblock[^>]*><code>|</code></codeblock>`), ""},
+	{"<", regexp.MustCompile(`<[^>]*>`), " "}, // a space, to keep words apart
 }
 
-// stripHTML returns the text of an HTML message on one line.
-func stripHTML(s string) string {
+// htmlPreview returns a single line clipped to a positive byte limit.
+func htmlPreview(s string, limit int) string {
 	for _, rule := range htmlRules {
-		s = rule.pattern.ReplaceAllString(s, rule.replacement)
+		// ReplaceAllString copies even when there is no match.
+		if strings.Contains(s, rule.required) {
+			s = rule.pattern.ReplaceAllString(s, rule.replacement)
+		}
 	}
-	return strings.Join(strings.Fields(html.UnescapeString(s)), " ")
+
+	// Only after resolving markup and entities can we stop at the first
+	// extra byte, which tells truncate to add the ellipsis.
+	s = html.UnescapeString(s)
+	var line strings.Builder
+	line.Grow(min(len(s), limit+1))
+	for word := range strings.FieldsSeq(s) {
+		if line.Len() > 0 {
+			line.WriteByte(' ')
+		}
+		line.WriteString(word[:min(len(word), limit+1-line.Len())])
+		if line.Len() > limit {
+			break
+		}
+	}
+	return truncate(line.String(), limit)
 }
