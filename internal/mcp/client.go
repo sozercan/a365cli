@@ -30,7 +30,7 @@ var errAuthenticatedRedirect = errors.New("refusing MCP redirect after authoriza
 // Client is a lightweight MCP JSON-RPC client that speaks HTTP+SSE to one
 // server. It is not safe for concurrent use.
 type Client struct {
-	// Log is given request and response details for debugging.
+	// Log receives debug details when non-nil.
 	Log func(format string, args ...any)
 
 	endpoint       string
@@ -49,7 +49,6 @@ type Client struct {
 // bounds how long a response may take to start (0 waits indefinitely).
 func NewClient(endpoint string, tokens TokenProvider, responseHeaderTimeout time.Duration) *Client {
 	return &Client{
-		Log:      func(string, ...any) {},
 		endpoint: endpoint,
 		tokens:   tokens,
 		timeout:  responseHeaderTimeout,
@@ -86,7 +85,9 @@ func (c *Client) Initialize(ctx context.Context) error {
 	}
 	if sid := LoadSession(c.endpoint); sid != "" {
 		c.sessionID, c.initialized = sid, true
-		c.Log("--- MCP reusing cached session for %s", endpointForLog(c.endpoint))
+		if c.Log != nil {
+			c.Log("--- MCP reusing cached session for %s", endpointForLog(c.endpoint))
+		}
 		return nil
 	}
 	return c.handshake(ctx)
@@ -150,7 +151,9 @@ func (c *Client) ListTools(ctx context.Context) ([]ToolInfo, error) {
 // and caches it.
 func (c *Client) ListToolsCached(ctx context.Context) ([]ToolInfo, error) {
 	if tools := LoadTools(c.endpoint); len(tools) > 0 {
-		c.Log("--- MCP reusing cached tools for %s", endpointForLog(c.endpoint))
+		if c.Log != nil {
+			c.Log("--- MCP reusing cached tools for %s", endpointForLog(c.endpoint))
+		}
 		return tools, nil
 	}
 	tools, err := c.ListTools(ctx)
@@ -167,7 +170,9 @@ func (c *Client) send(ctx context.Context, method string, params any) (*Result, 
 	if !isSessionError(err) {
 		return result, err
 	}
-	c.Log("--- MCP session invalid, re-initializing for %s", endpointForLog(c.endpoint))
+	if c.Log != nil {
+		c.Log("--- MCP session invalid, re-initializing for %s", endpointForLog(c.endpoint))
+	}
 	c.sessionID = ""
 	ClearSession(c.endpoint)
 	if err := c.handshake(ctx); err != nil {
@@ -215,7 +220,9 @@ func (c *Client) sendOnce(ctx context.Context, method string, params any) (*Resu
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
-	c.Log(">>> MCP %s %s (response-header-timeout=%s)\n%s", method, endpointForLog(c.endpoint), c.timeout, body)
+	if c.Log != nil {
+		c.Log(">>> MCP %s %s (response-header-timeout=%s)\n%s", method, endpointForLog(c.endpoint), c.timeout, body)
+	}
 	// A tool may have side effects, so its call is not repeated blindly.
 	resp, err := c.exchange(ctx, http.MethodPost, body, method != "tools/call")
 	if err != nil {
@@ -234,8 +241,10 @@ func (c *Client) sendOnce(ctx context.Context, method string, params any) (*Resu
 	if err != nil {
 		return nil, err
 	}
-	text, _ := json.MarshalIndent(rpc, "", "  ")
-	c.Log("<<< MCP response\n%s", text)
+	if c.Log != nil {
+		text, _ := json.MarshalIndent(rpc, "", "  ")
+		c.Log("<<< MCP response\n%s", text)
+	}
 	switch {
 	case rpc.Error != nil:
 		return nil, rpc.Error
@@ -288,7 +297,9 @@ func (c *Client) exchange(ctx context.Context, method string, body []byte, idemp
 		if httpErr, ok := errors.AsType[*HTTPStatusError](err); ok {
 			delay = cmp.Or(httpErr.retryAfter, delay)
 		}
-		c.Log("retrying request (attempt %d/%d) after %v...", attempt+1, c.maxRetries, delay)
+		if c.Log != nil {
+			c.Log("retrying request (attempt %d/%d) after %v...", attempt+1, c.maxRetries, delay)
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

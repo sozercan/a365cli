@@ -56,7 +56,9 @@ func (c *Context) client(service config.Service) (*mcp.Client, error) {
 		return client, nil
 	}
 	client := mcp.NewClient(endpoint, tokens, service.ResponseHeaderTimeout())
-	client.Log = c.log
+	if c.Verbose {
+		client.Log = c.log
+	}
 	if c.clients == nil {
 		c.clients = map[string]*mcp.Client{}
 	}
