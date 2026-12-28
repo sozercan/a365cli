@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/alecthomas/kong"
 
@@ -111,9 +113,42 @@ func (c *CLI) format(fallback string) string {
 	}
 }
 
+// commandScope tells Kong to skip unrelated command trees when the first
+// argument unambiguously selects one. Never skip past flags (which may take
+// values), and keep the full tree for completion and root diagnostics.
+func commandScope(args []string) kong.Option {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return kong.IgnoreFields()
+	}
+	var ignore []string
+	found := false
+	for field := range reflect.TypeFor[CLI]().Fields() {
+		if _, cmd := field.Tag.Lookup("cmd"); !cmd {
+			continue
+		}
+		// Multi-word commands have an explicit name; TestCommandScope checks
+		// every spelling against Kong's unfiltered model.
+		name := cmp.Or(field.Tag.Get("name"), strings.ToLower(field.Name))
+		aliases := strings.FieldsFunc(field.Tag.Get("aliases"), func(r rune) bool { return r == ',' || r == ' ' })
+		if args[0] != name && !slices.Contains(aliases, args[0]) {
+			ignore = append(ignore, field.Name)
+			continue
+		}
+		if found || field.Type == reflect.TypeFor[commands.CompletionCmd]() {
+			return kong.IgnoreFields()
+		}
+		found = true
+	}
+	if !found {
+		return kong.IgnoreFields()
+	}
+	return kong.IgnoreFields(`^CLI\.(` + strings.Join(ignore, "|") + `)$`)
+}
+
 func main() {
 	cli := CLI{}
 	parsed := kong.Parse(&cli,
+		commandScope(os.Args[1:]),
 		kong.Name("a365"),
 		kong.Description("CLI for Microsoft 365 via agent365 MCP servers"),
 		kong.Vars{"version": version.Version + " (" + version.Commit + ")"},
