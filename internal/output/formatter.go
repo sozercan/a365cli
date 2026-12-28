@@ -53,6 +53,9 @@ func (f *Formatter) PrintList(table Table, rows []map[string]any) error {
 // mention it on stderr. A response with no recognizable list is printed whole,
 // so that nothing is lost.
 func (f *Formatter) PrintPage(table Table, page Page) error {
+	if page.Rows != nil && f.Format != FormatJSON {
+		table.Columns = table.pageColumns()
+	}
 	switch {
 	case page.Rows == nil:
 		return f.PrintItem(page.data)
@@ -66,9 +69,9 @@ func (f *Formatter) PrintPage(table Table, page Page) error {
 		}
 		return f.writeJSON(out)
 	case f.Format == FormatPlain:
-		renderTSV(f.Writer, table.pageColumns(), page.Rows)
+		renderTSV(f.Writer, table.Columns, page.Rows)
 	default:
-		renderTable(f.Writer, table.pageColumns(), page.Rows)
+		renderTable(f.Writer, table.Columns, page.Rows)
 	}
 	if page.More() {
 		fmt.Fprintf(cmp.Or[io.Writer](f.Notes, os.Stderr), "Showing %d %s; there are more.\n", len(page.Rows), table.Entity)
