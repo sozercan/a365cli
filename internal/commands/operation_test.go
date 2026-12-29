@@ -25,6 +25,16 @@ func TestConfirm(t *testing.T) {
 	}
 }
 
+func TestReadOnlyChecksFinalOperation(t *testing.T) {
+	ctx := &Context{ReadOnly: true, Force: true, DryRun: true}
+	for _, tool := range []string{"SendMessageToChat", "DeleteChat", "Unknown"} {
+		_, err := ctx.Do(Operation{Service: service("teams"), Tool: tool})
+		if !errors.Is(err, errReadOnly) {
+			t.Errorf("%s: got %v, want read-only refusal", tool, err)
+		}
+	}
+}
+
 func TestDoReportsFailures(t *testing.T) {
 	const failure = "Error: Error executing tool: Unknown argument: 'userId' for tool 'ListTeams'.\r\nCorrelationId: x"
 	for want, result := range map[string]any{
