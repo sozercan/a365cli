@@ -1,6 +1,9 @@
 package output
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Table says how a list is shown: its name in JSON, and its columns otherwise.
 type Table struct {
@@ -8,11 +11,40 @@ type Table struct {
 	Columns []Column
 }
 
+// pageColumns binds stateful extractors without modifying the shared table.
+func (t Table) pageColumns() []Column {
+	columns := t.Columns
+	cloned := false
+	for i, col := range t.Columns {
+		if col.perPage == nil {
+			continue
+		}
+		if !cloned {
+			columns = slices.Clone(t.Columns)
+			cloned = true
+		}
+		columns[i].Extract = col.perPage()
+	}
+	return columns
+}
+
+type extractor func(row map[string]any) string
+
 // Column defines a column for table/TSV output.
 type Column struct {
-	Header  string                          // Display header, e.g. "DISPLAY NAME"
-	Width   int                             // Max chars for table display (0 = unlimited)
-	Extract func(row map[string]any) string // Pull value from row
+	Header  string           // Display header, e.g. "DISPLAY NAME"
+	Width   int              // Max chars for table display (0 = unlimited)
+	Extract extractor        // Pull value from row
+	perPage func() extractor // Set Extract for each page instead of sharing it
+}
+
+// A standalone call to Extract has no page to share state with.
+func perPageColumn(header string, newExtract func() extractor) Column {
+	return Column{
+		Header:  header,
+		Extract: func(row map[string]any) string { return newExtract()(row) },
+		perPage: newExtract,
+	}
 }
 
 // Tables are the lists that commands name in their table tag.
@@ -83,7 +115,7 @@ var Tables = map[string]Table{
 		{Header: "ID", Width: 0, Extract: text("id")},
 	}},
 	"events": {"events", []Column{
-		{Header: "START", Width: 0, Extract: eventStart},
+		perPageColumn("START", func() extractor { return make(eventZones).eventStart }),
 		{Header: "SUBJECT", Width: 40, Extract: clip(40, text("subject"))},
 		{Header: "ORGANIZER", Width: 25, Extract: clip(25, person("organizer"))},
 		{Header: "ID", Width: 0, Extract: text("id")},

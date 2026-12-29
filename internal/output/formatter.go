@@ -53,6 +53,9 @@ func (f *Formatter) PrintList(table Table, rows []map[string]any) error {
 // mention it on stderr. A response with no recognizable list is printed whole,
 // so that nothing is lost.
 func (f *Formatter) PrintPage(table Table, page Page) error {
+	if page.Rows != nil && f.Format != FormatJSON {
+		table.Columns = table.pageColumns()
+	}
 	switch {
 	case page.Rows == nil:
 		return f.PrintItem(page.data)
