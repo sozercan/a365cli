@@ -69,18 +69,19 @@ var Tables = map[string]Table{
 	"chat-messages": {"messages", []Column{
 		{Header: "DATE", Width: 10, Extract: date("createdDateTime")},
 		{Header: "FROM", Width: 20, Extract: clip(20, sender)},
-		{Header: "CONTENT", Width: 80, Extract: clip(80, body)},
+		{Header: "CONTENT", Width: 80, Extract: func(row map[string]any) string { return htmlPreview(body(row), 80) }},
 		{Header: "ID", Width: 0, Extract: text("id")},
 	}},
 	"message-hits": {"results", []Column{
 		{Header: "DATE", Width: 10, Extract: date("createdDateTime")},
 		{Header: "FROM", Width: 20, Extract: clip(20, sender)},
-		{Header: "PREVIEW", Width: 60, Extract: clip(60, func(row map[string]any) string {
-			if summary := getString(row, "summary"); summary != "" {
-				return stripHTML(summary)
+		{Header: "PREVIEW", Width: 60, Extract: func(row map[string]any) string {
+			summary := getString(row, "summary")
+			if summary == "" {
+				summary = body(row)
 			}
-			return body(row)
-		})},
+			return htmlPreview(summary, 60)
+		}},
 	}},
 	"members": {"members", []Column{
 		{Header: "DISPLAY NAME", Width: 30, Extract: text("displayName")},

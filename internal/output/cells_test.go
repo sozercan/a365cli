@@ -1,6 +1,7 @@
 package output
 
 import (
+	"html"
 	"strings"
 	"testing"
 	"time"
@@ -8,7 +9,7 @@ import (
 
 type object = map[string]any
 
-func TestStripHTML(t *testing.T) {
+func TestHTMLPreview(t *testing.T) {
 	for input, want := range map[string]string{
 		"":                                   "",
 		"No tags here":                       "No tags here",
@@ -23,9 +24,54 @@ func TestStripHTML(t *testing.T) {
 		`<a href="https://example.com">link</a>`:                                     "link",
 		`<p>Run:</p><codeblock class="Python"><code>print("hi")</code></codeblock>`:  `Run: print("hi")`,
 	} {
-		if got := stripHTML(input); got != want {
-			t.Errorf("stripHTML(%q) = %q, want %q", input, got, want)
+		if got := htmlPreview(input, 80); got != want {
+			t.Errorf("htmlPreview(%q, 80) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestHTMLPreviewMatchesFullText(t *testing.T) {
+	for _, input := range []string{
+		" \t\r\n\u2003&nbsp;",
+		"&lt;b&gt; \t A&nbsp;B\u2003C &amp; &#128512;",
+		`<a href="x"><emoji alt="😊"></emoji><img alt="diagram"></a><attachment>file</attachment>`,
+		`<im<systemEventMessage/>g alt="joined">`,
+		`before</code></codeblock>after <emoji alt="oops"`,
+		`<attachment>` + strings.Repeat("hidden ", 100) + `</attachment> shown`,
+		strings.Repeat("word &amp; ", 100),
+		strings.Repeat("界", 100),
+	} {
+		// Compare with applying every rule and normalizing the entire body.
+		full := input
+		for _, rule := range htmlRules {
+			full = rule.pattern.ReplaceAllString(full, rule.replacement)
+		}
+		full = strings.Join(strings.Fields(html.UnescapeString(full)), " ")
+		for limit := 1; limit <= 80; limit++ {
+			if got, want := htmlPreview(input, limit), truncate(full, limit); got != want {
+				t.Fatalf("htmlPreview(%q, %d) = %q, want %q", input, limit, got, want)
+			}
+		}
+	}
+}
+
+func TestTeamsPreviewTSV(t *testing.T) {
+	text := strings.Repeat("a", 80)
+	rows := []object{
+		{"body": object{"content": "<p>" + text + "&nbsp;</p>"}},
+		{"body": object{"content": text + " next"}, "summary": strings.Repeat("b", 61)},
+	}
+	var out strings.Builder
+	f := Formatter{Format: FormatPlain, Writer: &out}
+	for _, table := range []string{"chat-messages", "message-hits"} {
+		if err := f.PrintList(Tables[table], rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := "DATE\tFROM\tCONTENT\tID\n\t\t" + text + "\t\n\t\t" + text[:77] + "...\t\n" +
+		"DATE\tFROM\tPREVIEW\n\t\t" + text[:57] + "...\n\t\t" + strings.Repeat("b", 57) + "...\n"
+	if out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
 	}
 }
 
