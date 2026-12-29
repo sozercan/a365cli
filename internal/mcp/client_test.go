@@ -82,6 +82,7 @@ func scriptedServer(t *testing.T, replies ...any) (client *Client, sent func() s
 }
 
 func TestParseSSE(t *testing.T) {
+	longText := strings.Repeat("x", 128<<10) // larger than the default scanner limit
 	const progress = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"
 	response := func(id int, text string) string {
 		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":%q}]}}`, id, text)
@@ -91,6 +92,7 @@ func TestParseSSE(t *testing.T) {
 		want   string // "" for an error
 	}{
 		"an event":                  {"event: message\ndata: " + response(7, "ok") + "\n\n", "ok"},
+		"a long data line":          {"data: " + response(7, longText) + "\n\n", longText},
 		"no space after data:":      {"data:" + response(7, "ok") + "\n\n", "ok"},
 		"no blank line at the end":  {"data: " + response(7, "ok"), "ok"},
 		"several lines":             {"data: {\"id\":7,\ndata: \"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n\n", "ok"},
@@ -116,6 +118,32 @@ func TestParseSSE(t *testing.T) {
 	resp, err := parseSSE(strings.NewReader(`data: {"id":7,"error":{"code":-32600,"message":"Invalid Request"}}`), 7)
 	if err != nil || resp.Error == nil || resp.Error.Code != -32600 || resp.Error.Error() != "Invalid Request" {
 		t.Errorf("error response = %+v, %v", resp, err)
+	}
+}
+
+func BenchmarkParseSSE(b *testing.B) {
+	snap, err := LoadSnapshot("../../testdata/mcp-tools.json")
+	if err != nil {
+		b.Fatal(err)
+	}
+	for name, result := range map[string]Result{
+		"tiny":  {Content: []Content{{Type: "text", Text: "ok"}}},
+		"teams": {Tools: snap["teams"].Tools},
+		"3MiB":  {Content: []Content{{Type: "text", Text: strings.Repeat("x", 3<<20)}}},
+	} {
+		b.Run(name, func(b *testing.B) {
+			body, err := json.Marshal(jsonRPCResponse{JSONRPC: "2.0", ID: 7, Result: &result})
+			if err != nil {
+				b.Fatal(err)
+			}
+			stream := "data: " + string(body) + "\n\n"
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := parseSSE(strings.NewReader(stream), 7); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
