@@ -125,6 +125,7 @@ var sharedParser = sync.OnceValues(func() (*kong.Kong, error) {
 
 // docFiles maps top-level commands whose reference is not docs/<command>.md.
 var docFiles = map[string]string{
+	"batch":      "README.md",
 	"auth":       "README.md",
 	"config":     "README.md",
 	"completion": "README.md",

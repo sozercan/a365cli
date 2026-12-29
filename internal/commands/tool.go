@@ -53,14 +53,14 @@ type Tool[A any] struct {
 type preparer interface{ prepare(op *Operation) error }
 
 func (c *Tool[A]) Run(ctx *Context, cli *kong.Context) error {
-	op, err := newOperation(cli.Selected(), &c.Args)
+	op, err := newOperation(cli.Selected(), &c.Args, ctx.ReadOnly)
 	if err != nil {
 		return err
 	}
 	return ctx.Run(op)
 }
 
-func newOperation(command *kong.Node, args any) (Operation, error) {
+func newOperation(command *kong.Node, args any, readOnly bool) (Operation, error) {
 	var path []string
 	for node := command; node.Parent != nil; node = node.Parent {
 		path = append([]string{node.Name}, path...)
@@ -75,6 +75,11 @@ func newOperation(command *kong.Node, args any) (Operation, error) {
 		Done:       tag.Get("done"),
 		ShowResult: tag.Has("result"),
 		Table:      output.Tables[tag.Get("table")],
+	}
+	// Reject writes before preparation can read a local upload. Do checks
+	// the actual tool again since flags and preparers can change it.
+	if readOnly && EffectOf(service, op.Tool, nil) != EffectRead {
+		return op, errReadOnly
 	}
 	op.apply(args)
 	var flags []string

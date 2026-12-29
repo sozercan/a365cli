@@ -44,6 +44,7 @@ type CLI struct {
 	WorkIQ         commands.WorkIQCmd         `cmd:"" help:"Work IQ: Copilot answers and Microsoft Graph access" name:"workiq"`
 
 	// Auth & utility
+	Batch      batchCmd               `cmd:"" help:"Run read-only commands sequentially from JSON Lines on stdin"`
 	Auth       commands.AuthCmd       `cmd:"" help:"Authentication"`
 	Config     commands.ConfigCmd     `cmd:"" help:"Manage CLI configuration"`
 	Completion commands.CompletionCmd `cmd:"" help:"Generate shell completion script"`

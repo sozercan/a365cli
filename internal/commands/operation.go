@@ -100,11 +100,16 @@ func (c *Context) Run(op Operation) error {
 	return c.Output.PrintItem(data)
 }
 
+var errReadOnly = errors.New("batch only allows read-only operations")
+
 // Do makes a call and returns its data. A change is only previewed under
 // --dry-run, and then there is no data; one that is destructive, or not known,
 // needs confirmation.
 func (c *Context) Do(op Operation) (object, error) {
 	effect := EffectOf(op.Service, op.Tool, op.Args)
+	if c.ReadOnly && effect != EffectRead {
+		return nil, errReadOnly
+	}
 	if c.DryRun && effect != EffectRead {
 		return nil, c.preview(op)
 	}

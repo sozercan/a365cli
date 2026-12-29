@@ -217,6 +217,33 @@ Q4 Budget Review
 
 When a list goes on after the entries shown, table and TSV output say so on stderr, and JSON has `"more": true`, with the server's `nextLink` if it gave one for the entries that follow.
 
+## Read-only batches
+
+Run several reads in one process to share sign-in and service connections. Pipe
+one JSON object per line to `a365 batch`. Each `args` array contains literal
+command arguments, without `a365`. No shell is involved.
+
+```bash
+a365 batch <<'EOF'
+{"args":["mail","search","budget","--max=10"]}
+{"args":["calendar","list","--max=10"]}
+{"args":["teams","chats","list","--max=10"]}
+EOF
+```
+
+Commands run sequentially without prompts. Each stdout line has a 1-based
+`line` and either `result` (the command's normal JSON value) or `error` (a
+string). A failed command does not stop later lines, but makes the final exit
+status nonzero. Input or output failures stop the batch. Keep each input line
+under 1 MiB, excluding the LF or CRLF terminator.
+
+Use command-specific options in `args`; put global options such as `--tenant-id`
+on `a365 batch` itself. Output is always JSON Lines. The prototype accepts
+read-only tool commands, `copilot agents`, `api tools` and `api discover`.
+It rejects writes even with `--force` or `--dry-run`, raw `api call`, interactive
+chat, local commands and nested batches. Only run input you trust: reads can
+return private data.
+
 ## Safety
 
 All write operations support `--dry-run` with schema validation — arguments are validated against the server's published JSON Schema without executing the tool. Destructive operations prompt for confirmation (skip with `--force`, fail with `--no-input`). Besides deletions, that covers canceling a meeting and removing a license or a sensitivity label.

@@ -30,9 +30,10 @@ type Context struct {
 	ClientID string
 	TenantID string // sign-in tenant: a GUID, a domain, or an alias
 
-	Force   bool // Skip confirmation prompts
-	NoInput bool // Never prompt; fail instead (CI mode)
-	DryRun  bool // Preview write operations without executing
+	ReadOnly bool // Only permit known reads, including after argument preparation
+	Force    bool // Skip confirmation prompts
+	NoInput  bool // Never prompt; fail instead (CI mode)
+	DryRun   bool // Preview write operations without executing
 
 	mu      sync.Mutex             // guards Tokens and clients
 	clients map[string]*mcp.Client // by service name

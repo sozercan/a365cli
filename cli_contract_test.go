@@ -29,7 +29,7 @@ import (
 // the safety rules, without knowing how a command is written.
 
 // localCommands make no tool calls of their own.
-var localCommands = map[string]bool{"auth": true, "config": true, "completion": true}
+var localCommands = map[string]bool{"batch": true, "auth": true, "config": true, "completion": true}
 
 // sampleValues are for values that cannot be any text, by flag or argument name.
 var sampleValues = map[string]string{
