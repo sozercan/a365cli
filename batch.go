@@ -37,10 +37,15 @@ func runBatch(parent *commands.Context, input io.Reader) error {
 	}
 	out := json.NewEncoder(parent.Output.Writer)
 	in := bufio.NewScanner(input)
-	in.Buffer(nil, 1<<20)
+	const lineLimit = 1 << 20
+	in.Buffer(nil, lineLimit+2) // Allow room for CRLF.
+	in.Split(batchLine)
 	line, failed := 0, 0
 	for in.Scan() {
 		line++
+		if len(in.Bytes()) >= lineLimit {
+			return fmt.Errorf("read batch line %d: input must be under 1 MiB", line)
+		}
 		buf.Reset()
 		item := batchResult{Line: line}
 		if err := runBatchLine(ctx, in.Bytes()); err != nil {
@@ -60,6 +65,14 @@ func runBatch(parent *commands.Context, input io.Reader) error {
 		return fmt.Errorf("batch: %d of %d commands failed", failed, line)
 	}
 	return nil
+}
+
+// Unlike bufio.ScanLines, count a lone CR at EOF as part of the payload.
+func batchLine(data []byte, atEOF bool) (int, []byte, error) {
+	if atEOF && len(data) > 0 && bytes.IndexByte(data, '\n') < 0 {
+		return len(data), data, nil
+	}
+	return bufio.ScanLines(data, atEOF)
 }
 
 func runBatchLine(ctx *commands.Context, line []byte) error {

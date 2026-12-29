@@ -235,7 +235,7 @@ Commands run sequentially without prompts. Each stdout line has a 1-based
 `line` and either `result` (the command's normal JSON value) or `error` (a
 string). A failed command does not stop later lines, but makes the final exit
 status nonzero. Input or output failures stop the batch. Keep each input line
-under 1 MiB.
+under 1 MiB, excluding the LF or CRLF terminator.
 
 Use command-specific options in `args`; put global options such as `--tenant-id`
 on `a365 batch` itself. Output is always JSON Lines. The prototype accepts

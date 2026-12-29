@@ -118,6 +118,30 @@ func TestBatchToolListMatchesStandalone(t *testing.T) {
 	}
 }
 
+func TestBatchLineLimit(t *testing.T) {
+	server := newContractServer(t)
+	ctx := &commands.Context{
+		Ctx: t.Context(), Gateway: config.Gateway{ServersURL: server.url},
+		Tokens: map[config.SignIn]mcp.TokenProvider{config.GatewaySignIn: func(context.Context) (string, error) { return "test", nil }},
+		Output: &output.Formatter{Writer: io.Discard},
+	}
+	const request = `{"args":["teams","list"]}`
+	payload := request + strings.Repeat(" ", (1<<20)-1-len(request))
+	for _, ending := range []string{"\n", "\r\n", ""} {
+		if err := runBatch(ctx, strings.NewReader(payload+ending)); err != nil {
+			t.Errorf("under limit, ending %q: %v", ending, err)
+		}
+	}
+	// A lone CR at EOF is payload, not a CRLF terminator.
+	for _, ending := range []string{" \n", " \r\n", " ", "\r"} {
+		before := len(server.calls)
+		err := runBatch(ctx, strings.NewReader(payload+ending))
+		if err == nil || !strings.Contains(err.Error(), "read batch line 1") || len(server.calls) != before {
+			t.Errorf("at limit, ending %q: got %v and %d calls", ending, err, len(server.calls)-before)
+		}
+	}
+}
+
 func TestBatchStopsOnOutputFailure(t *testing.T) {
 	r, w := io.Pipe()
 	r.Close()
