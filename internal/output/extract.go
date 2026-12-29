@@ -35,9 +35,12 @@ func parseText(text string) map[string]any {
 	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") {
 		return parseJSON(text)
 	}
-	for _, start := range []string{"{", "["} {
-		_, rest, _ := strings.Cut(text, "\n"+start)
-		if data := parseJSON(start + rest); data != nil {
+	for _, marker := range []string{"\n{", "\n["} {
+		i := strings.Index(text, marker)
+		if i < 0 {
+			continue
+		}
+		if data := parseJSON(text[i+1:]); data != nil {
 			return data
 		}
 	}
@@ -65,6 +68,9 @@ func parseJSON(text string) map[string]any {
 // {"rawResponse": "<json-string>", "message": "..."}, as some servers send it.
 func unwrapRawResponse(data map[string]any) map[string]any {
 	raw, _ := data["rawResponse"].(string)
+	if raw == "" {
+		return data
+	}
 	var inner map[string]any
 	if json.Unmarshal([]byte(raw), &inner) != nil || inner == nil {
 		return data
