@@ -7,9 +7,74 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alecthomas/kong"
+
 	"github.com/sozercan/a365cli/internal/commands"
 	"github.com/sozercan/a365cli/internal/config"
 )
+
+func TestCommandScope(t *testing.T) {
+	children := func(args ...string) []*kong.Node {
+		return kong.Must(&CLI{}, kong.Vars{"version": "test"}, commandScope(args)).Model.Children
+	}
+	full := parse(t).Model.Children
+	for _, cmd := range full {
+		if cmd.Name == "completion" {
+			continue
+		}
+		for _, name := range append([]string{cmd.Name}, cmd.Aliases...) {
+			if got := children(name); len(got) != 1 || got[0].Name != cmd.Name {
+				t.Errorf("%s: expected only the %s subtree", name, cmd.Name)
+			}
+		}
+	}
+	for _, args := range [][]string{
+		nil, {"--help"}, {"-V"}, {"mai"}, {"completion", "bash"},
+		{"--tenant-id", "mail", "config", "path"},
+	} {
+		if len(children(args...)) != len(full) {
+			t.Errorf("%q needs the full command tree", args)
+		}
+	}
+}
+
+func TestScopedParse(t *testing.T) {
+	t.Setenv("A365_OUTPUT", "tsv")
+	t.Setenv("A365_TENANT_ID", "contoso.com")
+	for _, tt := range []struct {
+		args   []string
+		output string // empty for invalid commands
+	}{
+		{[]string{"config", "path"}, "tsv"},
+		{[]string{"email", "send", "alice@contoso.com", "--subject=test", "--body=hello", "--dry-run"}, "tsv"},
+		{[]string{"teams", "channels", "list", "id", "-o", "json"}, "json"},
+		{[]string{"mail", "send"}, ""},
+		{[]string{"mail", "send", "alice@contoso.com", "--subject=test", "--body=hello", "--bcc", ""}, ""},
+		{[]string{"teams", "channels", "lst"}, ""},
+		{[]string{"config", "path", "--bogus"}, ""},
+	} {
+		var cli CLI
+		p := kong.Must(&cli, kong.Name("a365"), kong.Vars{"version": "test"}, commandScope(tt.args))
+		got, err := p.Parse(tt.args)
+		want, wantErr := parse(t).Parse(tt.args)
+		if tt.output == "" {
+			if err == nil || wantErr == nil || err.Error() != wantErr.Error() {
+				t.Errorf("%q: got %v, want rejection as in full parser (%v)", tt.args, err, wantErr)
+			}
+			continue
+		}
+		if err != nil || wantErr != nil {
+			t.Errorf("%q: parse failed: scoped %v, full %v", tt.args, err, wantErr)
+			continue
+		}
+		if got.Command() != want.Command() {
+			t.Errorf("%q: got %q, want %q", tt.args, got.Command(), want.Command())
+		}
+		if cli.Output != tt.output || cli.TenantID != "contoso.com" {
+			t.Errorf("%q: got output %q, tenant %q", tt.args, cli.Output, cli.TenantID)
+		}
+	}
+}
 
 const testDirectory = "00000000-0000-0000-0000-000000000001"
 
