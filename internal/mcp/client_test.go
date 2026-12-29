@@ -360,15 +360,53 @@ func TestClientRejectsAuthenticatedRedirect(t *testing.T) {
 	}
 }
 
+func BenchmarkListTools(b *testing.B) {
+	snap, err := LoadSnapshot("../../testdata/mcp-tools.json")
+	if err != nil {
+		b.Fatal(err)
+	}
+	tools := snap["teams"].Tools
+	result, err := json.Marshal(Result{Tools: tools})
+	if err != nil {
+		b.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req jsonRPCRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			b.Error(err)
+			return
+		}
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":%s}`, req.ID, result)
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, func(context.Context) (string, error) { return "token", nil }, 0)
+	b.ReportAllocs()
+	for b.Loop() {
+		if got, err := client.ListTools(b.Context()); err != nil || len(got) != len(tools) {
+			b.Fatalf("got %d tools, %v; want %d", len(got), err, len(tools))
+		}
+	}
+}
+
 // Logs show requests and retries, but not the tenant.
 func TestLog(t *testing.T) {
-	client, _ := scriptedServer(t, status("502 bad gateway"), `"result":{}`)
+	client, _ := scriptedServer(t, status("502 bad gateway"), `"error":{"message":"Invalid session"}`, `"result":{"tools":[{"name":"ListChats"}]}`)
+	SaveSession(client.endpoint, "old")
 	var log strings.Builder
 	client.Log = func(format string, args ...any) { fmt.Fprintf(&log, format+"\n", args...) }
-	if _, err := client.ListTools(t.Context()); err != nil {
+	if err := client.Initialize(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{">>> MCP tools/list", "retrying request (attempt 1/2)", "<<< MCP response"} {
+	for range 2 {
+		if _, err := client.ListToolsCached(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{
+		"reusing cached session", ">>> MCP tools/list", "retrying request (attempt 1/2)",
+		`"message": "Invalid session"`, "session invalid, re-initializing", ">>> MCP initialize",
+		"<<< MCP response\n{\n  \"jsonrpc\": \"2.0\"", `"name": "ListChats"`, "reusing cached tools",
+	} {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("log lacks %q:\n%s", want, log.String())
 		}
