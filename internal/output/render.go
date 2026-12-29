@@ -1,6 +1,7 @@
 package output
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"maps"
@@ -9,42 +10,56 @@ import (
 	"text/tabwriter"
 )
 
-// renderTable writes rows as an aligned table with headers.
-//
-// A column's width, if it has one, is both the least space it takes and where
-// its values are cut. Other columns are sized to their content.
-func renderTable(w io.Writer, columns []Column, rows []map[string]any) {
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	defer tw.Flush()
-	line := func(cell func(Column) string) {
-		cells := make([]string, len(columns))
+// writeRows writes a header and rows as TSV or an aligned table.
+func (f *Formatter) writeRows(columns []Column, rows []map[string]any) error {
+	// Own the buffer even when the caller supplied a *bufio.Writer.
+	var buf bufio.Writer
+	buf.Reset(f.Writer)
+	var w io.Writer = &buf
+	var tw *tabwriter.Writer
+	if f.Format != FormatPlain {
+		tw = tabwriter.NewWriter(&buf, 0, 4, 2, ' ', 0)
+		w = tw
+	}
+
+	var line []byte
+	writeLine := func(cell func(Column) string) error {
+		line = line[:0]
 		for i, col := range columns {
-			cells[i] = cell(col)
+			s := cell(col)
+			line = append(line, s...)
 			if i < len(columns)-1 { // the last column needs no padding
-				cells[i] += strings.Repeat(" ", max(0, col.Width-len(cells[i])))
+				if tw != nil {
+					line = append(line, strings.Repeat(" ", max(0, col.Width-len(s)))...)
+				}
+				line = append(line, '\t')
 			}
 		}
-		fmt.Fprintln(tw, strings.Join(cells, "\t"))
+		line = append(line, '\n')
+		_, err := w.Write(line)
+		return err
 	}
-	line(func(col Column) string { return col.Header })
+	if err := writeLine(func(col Column) string { return col.Header }); err != nil {
+		return err
+	}
 	for _, row := range rows {
-		line(func(col Column) string { return truncate(col.Extract(row), col.Width) })
-	}
-}
-
-// renderTSV writes rows as tab-separated values with a header row.
-func renderTSV(w io.Writer, columns []Column, rows []map[string]any) {
-	line := func(cell func(Column) string) {
-		cells := make([]string, len(columns))
-		for i, col := range columns {
-			cells[i] = cell(col)
+		err := writeLine(func(col Column) string {
+			s := col.Extract(row)
+			if tw != nil {
+				return truncate(s, col.Width)
+			}
+			return s
+		})
+		if err != nil {
+			return err
 		}
-		fmt.Fprintln(w, strings.Join(cells, "\t"))
 	}
-	line(func(col Column) string { return col.Header })
-	for _, row := range rows {
-		line(func(col Column) string { return col.Extract(row) })
+	if tw != nil {
+		if err := tw.Flush(); err != nil {
+			return err
+		}
 	}
+	return buf.Flush()
 }
 
 // RenderKeyValue writes an item as sorted key: value pairs.

@@ -10,10 +10,14 @@ import (
 )
 
 func getString(row map[string]any, key string) string {
-	if row[key] == nil {
+	switch v := row[key].(type) {
+	case nil:
 		return ""
+	case string:
+		return v
+	default:
+		return fmt.Sprint(v)
 	}
-	return fmt.Sprint(row[key])
 }
 
 // nested returns a nested object, or nil if there is none.
